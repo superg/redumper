@@ -88,6 +88,8 @@ export struct Options
     bool force_flash;
     bool drive_test_skip_plextor_leadin;
     bool drive_test_skip_cache_read;
+    std::unique_ptr<std::string> host_certificate;
+    std::unique_ptr<std::string> host_private_key;
     bool skip_subcode_desync;
     bool rings;
     int cdr_error_threshold;
@@ -358,6 +360,16 @@ export struct Options
                         drive_test_skip_plextor_leadin = true;
                     else if(key == "--drive-test-skip-cache-read")
                         drive_test_skip_cache_read = true;
+                    else if(key == "--host-certificate")
+                    {
+                        host_certificate = std::make_unique<std::string>();
+                        s_value = host_certificate.get();
+                    }
+                    else if(key == "--host-private-key")
+                    {
+                        host_private_key = std::make_unique<std::string>();
+                        s_value = host_private_key.get();
+                    }
                     else if(key == "--skip-subcode-desync")
                         skip_subcode_desync = true;
                     else if(key == "--rings")

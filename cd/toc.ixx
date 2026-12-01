@@ -693,8 +693,12 @@ export struct TOC
                 {
                     auto msf = LBA_to_MSF(CD_LEADIN_MIN_SIZE + MSF_LBA_SHIFT);
                     os << std::format("REM LEAD-IN {:02}:{:02}:{:02}", msf.m, msf.s, msf.f) << std::endl;
-                    msf = LBA_to_MSF(CD_PREGAP_SIZE + MSF_LBA_SHIFT);
-                    os << std::format("REM PREGAP {:02}:{:02}:{:02}", msf.m, msf.s, msf.f) << std::endl;
+                    // a pre-gap kept in the track is listed by its INDEX 00
+                    if(auto &t = s.tracks[s.tracks.front().track_number ? 0 : 1]; t.indices.empty() || t.indices.front() == t.lba_start)
+                    {
+                        msf = LBA_to_MSF(CD_PREGAP_SIZE + MSF_LBA_SHIFT);
+                        os << std::format("REM PREGAP {:02}:{:02}:{:02}", msf.m, msf.s, msf.f) << std::endl;
+                    }
                 }
             }
 

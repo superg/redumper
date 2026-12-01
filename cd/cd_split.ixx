@@ -1,6 +1,7 @@
 module;
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -10,6 +11,7 @@ module;
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -36,6 +38,7 @@ import options;
 import range;
 import readers.image_scram_reader;
 import rom_entry;
+import scsi.mmc;
 import utils.file_io;
 import utils.logger;
 import utils.misc;
@@ -1077,6 +1080,186 @@ void cue_process(std::string_view sheet_name, const TOC &toc, uint32_t cd_text_i
 }
 
 
+std::span<const FULL_TOC_Descriptor> full_toc_descriptors(const std::vector<uint8_t> &full_toc_buffer)
+{
+    if(full_toc_buffer.size() < sizeof(CMD_ParameterListHeader))
+        return std::span<const FULL_TOC_Descriptor>();
+
+    return std::span((const FULL_TOC_Descriptor *)(full_toc_buffer.data() + sizeof(CMD_ParameterListHeader)), (full_toc_buffer.size() - sizeof(CMD_ParameterListHeader)) / sizeof(FULL_TOC_Descriptor));
+}
+
+
+// bleem! for Dreamcast discs spell BLEEMDC across MSF, ZERO and PMSF of FULL TOC ADR 5 point B2
+bool bleem_detect(const std::vector<uint8_t> &full_toc_buffer)
+{
+    constexpr std::string_view MAGIC("BLEEMDC");
+
+    for(const auto &d : full_toc_descriptors(full_toc_buffer))
+        if(d.adr == 5 && !d.tno && d.point == 0xB2 && std::string_view((const char *)&d + offsetof(FULL_TOC_Descriptor, msf), MAGIC.size()) == MAGIC)
+            return true;
+
+    return false;
+}
+
+
+// the first lead-out Q that sits at its own address, a misplaced image has none
+int32_t bleem_leadout(const std::vector<ChannelQ> &subq, int32_t lba_from)
+{
+    for(int32_t lba = lba_from; lba - LBA_START < (int32_t)subq.size(); ++lba)
+    {
+        const auto &q = subq[lba - LBA_START];
+        if(q.isValid() && q.adr == 1 && q.mode1.tno == CD_LEADOUT_TRACK_NUMBER && BCDMSF_to_LBA(q.mode1.a_msf) == lba)
+            return lba - (BCDMSF_to_LBA(q.mode1.msf) - MSF_LBA_SHIFT);
+    }
+
+    throw_line("lead-out not found (session: 2)");
+}
+
+
+// the lead-ins declare fake track points and a session 2 lead-out far ahead of the real one, and the session 3 track reuses the session 2 track number
+TOC bleem_toc(const std::vector<uint8_t> &full_toc_buffer, const std::vector<ChannelQ> &subq)
+{
+    constexpr uint32_t SESSIONS_COUNT = 3;
+
+    TOC toc(full_toc_buffer, true);
+    if(toc.sessions.size() != SESSIONS_COUNT)
+        throw_line("unexpected bleem! session count (sessions: {})", toc.sessions.size());
+
+    uint32_t first_track = 0;
+    uint32_t last_track = 0;
+    for(const auto &d : full_toc_descriptors(full_toc_buffer))
+        if(d.session_number == 2 && d.adr == 1)
+        {
+            if(d.point == 0xA0)
+                first_track = d.p_msf[0];
+            else if(d.point == 0xA1)
+                last_track = d.p_msf[0];
+        }
+
+    uint32_t leadout_track = bcd_decode(CD_LEADOUT_TRACK_NUMBER);
+    auto &tracks = toc.sessions[1].tracks;
+    std::erase_if(tracks, [first_track, last_track, leadout_track](const auto &t) { return t.track_number != leadout_track && (t.track_number < first_track || t.track_number > last_track); });
+    if(tracks.size() < 2 || tracks.back().track_number != leadout_track)
+        throw_line("unexpected bleem! session 2 tracks (count: {})", tracks.size());
+
+    auto &leadout = tracks.back();
+    leadout.lba_start = bleem_leadout(subq, tracks.front().lba_start);
+    leadout.lba_end = leadout.lba_start;
+    leadout.indices.assign(1, leadout.lba_start);
+
+    auto &session3_tracks = toc.sessions[2].tracks;
+    if(session3_tracks.size() != 2)
+        throw_line("unexpected bleem! session 3 tracks (count: {})", session3_tracks.size());
+    session3_tracks.front().track_number = last_track + 1;
+
+    return toc;
+}
+
+
+enum class BleemSector : uint8_t
+{
+    READABLE,
+    FILLER,
+    UNREADABLE
+};
+
+
+// shortcut: only zeroed and mode 2 form 1 sectors count as readable, extend when a bleem! disc carries other sector types
+BleemSector bleem_classify_sector(int32_t lba, std::fstream &scm_fs, std::fstream &state_fs, std::shared_ptr<const OffsetManager> offset_manager)
+{
+    constexpr uint8_t FILLER_BYTE = 0x59;
+
+    std::vector<State> state(CD_DATA_SIZE_SAMPLES);
+    read_entry(state_fs, (uint8_t *)state.data(), CD_DATA_SIZE_SAMPLES, lba - LBA_START, 1, -offset_manager->getOffset(lba), (uint8_t)State::ERROR_SKIP);
+    if(std::any_of(state.begin(), state.end(), [](State s) { return s == State::ERROR_SKIP || s == State::ERROR_C2; }))
+        return BleemSector::UNREADABLE;
+
+    std::vector<uint8_t> data(CD_DATA_SIZE);
+    read_entry(scm_fs, data.data(), CD_DATA_SIZE, lba - LBA_START, 1, -offset_manager->getOffset(lba) * CD_SAMPLE_SIZE, 0);
+    if(is_zeroed(data.data(), data.size()))
+        return BleemSector::READABLE;
+    if(std::all_of(data.begin(), data.end(), [](uint8_t b) { return b == FILLER_BYTE; }))
+        return BleemSector::FILLER;
+
+    Scrambler::process(data.data(), data.data(), 0, data.size());
+    const auto &sector = *(const Sector *)data.data();
+    bool valid = !memcmp(sector.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC)) && sector.header.mode == 2 && !(sector.mode2.xa.sub_header.submode & (uint8_t)CDXAMode::FORM2)
+              && EDC().update((const uint8_t *)&sector.mode2.xa.sub_header, offsetof(Sector, mode2.xa.form1.edc) - offsetof(Sector, mode2.xa.sub_header)).final() == sector.mode2.xa.form1.edc;
+
+    return valid ? BleemSector::READABLE : BleemSector::UNREADABLE;
+}
+
+
+// every unreadable hole of a bleem! disc is followed by a filler run that starts FILLER_DISTANCE sectors after the hole start, and a read
+// resumes at a different sector after a hole every time, so everything from a hole start to its filler is void along with the filler runs
+std::vector<bool> bleem_void_sectors(const std::vector<BleemSector> &sectors)
+{
+    constexpr int32_t FILLER_DISTANCE = 167;
+
+    int32_t count = sectors.size();
+
+    std::vector<bool> void_sectors(count);
+    for(int32_t i = 0; i < count; ++i)
+        void_sectors[i] = sectors[i] != BleemSector::READABLE;
+
+    for(int32_t i = 1; i < count; ++i)
+    {
+        if(sectors[i] == sectors[i - 1] || sectors[i] == BleemSector::READABLE)
+            continue;
+
+        // a run start is a hole start only where the sector count leading to it is not disturbed by an earlier hole
+        int32_t hole_start = count;
+        if(sectors[i] == BleemSector::FILLER)
+        {
+            if(sectors[i - 1] == BleemSector::READABLE)
+                hole_start = i - FILLER_DISTANCE;
+        }
+        else
+        {
+            int32_t before = i - 1;
+            while(before && sectors[before] == BleemSector::FILLER)
+                --before;
+            if(sectors[before] == BleemSector::READABLE)
+                hole_start = i;
+        }
+
+        for(int32_t j = std::max(hole_start, 0); j < std::min(hole_start + FILLER_DISTANCE, count); ++j)
+            void_sectors[j] = true;
+    }
+
+    return void_sectors;
+}
+
+
+void bleem_protect_track(std::vector<Range<int32_t>> &protection, const TOC::Session::Track &t, std::fstream &scm_fs, std::fstream &state_fs, std::shared_ptr<const OffsetManager> offset_manager)
+{
+    std::vector<BleemSector> sectors;
+    for(int32_t lba = t.lba_start; lba < t.lba_end; ++lba)
+        sectors.push_back(bleem_classify_sector(lba, scm_fs, state_fs, offset_manager));
+
+    auto void_sectors = bleem_void_sectors(sectors);
+
+    LOG("bleem! void ranges: ");
+    int32_t count = void_sectors.size();
+    for(int32_t i = 0; i < count;)
+    {
+        int32_t end = i + 1;
+        if(void_sectors[i])
+        {
+            while(end < count && void_sectors[end])
+                ++end;
+
+            int32_t lba = t.lba_start + i;
+            int32_t lba_last = t.lba_start + end - 1;
+            insert_range(protection, { lba_to_sample(lba, offset_manager->getOffset(lba)), lba_to_sample(lba_last + 1, offset_manager->getOffset(lba_last)) });
+            LOG("  LBA: [{:6} .. {:6}), count: {:6}", lba, lba_last + 1, end - i);
+        }
+        i = end;
+    }
+    LOG("");
+}
+
+
 export void redumper_split_cd(Context &ctx, Options &options)
 {
     auto image_prefix = (std::filesystem::path(options.image_path) / options.image_name).string();
@@ -1106,6 +1289,14 @@ export void redumper_split_cd(Context &ctx, Options &options)
         full_toc_buffer = read_vector(fulltoc_path);
 
     auto toc = toc_choose(toc_buffer, full_toc_buffer);
+
+    // a bleem! disc declares a fake TOC, the real one needs the subchannel loaded below
+    bool bleem = bleem_detect(full_toc_buffer);
+    if(bleem)
+    {
+        LOG("bleem! disc detected");
+        LOG("");
+    }
 
     // detect dreamcast dump, dreamcast: HD area TOC reconstructed from IP.BIN, gdrom: GD-ROM layout for CUE output
     bool dreamcast = false;
@@ -1157,6 +1348,10 @@ export void redumper_split_cd(Context &ctx, Options &options)
         std::vector<ChannelP> subp_raw;
         subcode_load_subpq(subp_raw, subq, sub_path);
 
+        // before the correction, which extends the lead-out Q back over the unreadable gap in front of it
+        if(bleem)
+            toc = bleem_toc(full_toc_buffer, subq);
+
         LOG_F("correcting P... ");
         subp = subcode_correct_subp(subp_raw.data(), subcode_sectors_count);
         LOG("done");
@@ -1167,6 +1362,8 @@ export void redumper_split_cd(Context &ctx, Options &options)
         LOG("done");
         LOG("");
     }
+    else if(bleem)
+        throw_line("subchannel data is not available (bleem! disc)");
 
     if(subq.empty())
     {
@@ -1414,7 +1611,8 @@ export void redumper_split_cd(Context &ctx, Options &options)
     auto offset_manager = std::make_shared<const OffsetManager>(offsets);
 
     // FIXME: rework non-zero area detection
-    if(!options.correct_offset_shift && !dreamcast && offsets.size() > 1)
+    // a bleem! disc changes the write offset for session 3, so its shift is always corrected
+    if(!options.correct_offset_shift && !bleem && !dreamcast && offsets.size() > 1)
     {
         LOG("warning: offset shift detected, to apply correction please use an option");
 
@@ -1488,6 +1686,9 @@ export void redumper_split_cd(Context &ctx, Options &options)
 
         int32_t leadin_start = i ? toc.sessions[i - 1].tracks.back().lba_end : sample_to_lba(nonzero_data_range.first, offset_manager->getOffset(sample_to_lba(nonzero_data_range.first, 0)));
         int32_t leadin_end = i ? t.indices.front() : 0;
+        // the bleem! loader reads the session 2 pre-gap, so it stays in the track
+        if(bleem && i == 1)
+            leadin_end = t.lba_start;
 
         // do this before new track insertion
         t.lba_start = leadin_end;
@@ -1551,6 +1752,10 @@ export void redumper_split_cd(Context &ctx, Options &options)
     std::vector<Range<int32_t>> protection;
     protection_to_ranges(protection, ctx.protection);
     protection_ranges_from_lba_ranges(protection, string_to_ranges<int32_t>(options.skip), 0);
+    if(bleem)
+        for(auto const &t : toc.sessions[1].tracks)
+            if(!optional_track(t.track_number))
+                bleem_protect_track(protection, t, scm_fs, state_fs, offset_manager);
 
     // determine data track modes
     fill_track_modes(ctx, toc, scm_fs, state_fs, offset_manager, options);

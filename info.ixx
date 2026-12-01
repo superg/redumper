@@ -38,15 +38,15 @@ export int redumper_info(Context &ctx, Options &options)
 
     auto image_prefix = (std::filesystem::path(options.image_path) / options.image_name).string();
 
-    std::list<std::pair<std::string, TrackType>> tracks;
+    std::list<CueEntry> tracks;
     if(std::filesystem::exists(image_prefix + ".cue"))
     {
         for(auto const &t : cue_get_entries(image_prefix + ".cue"))
-            tracks.emplace_back((std::filesystem::path(options.image_path) / t.first).string(), t.second);
+            tracks.push_back(CueEntry{ (std::filesystem::path(options.image_path) / t.filename).string(), t.track_type, t.pregap });
     }
     else if(std::filesystem::exists(image_prefix + ".iso"))
     {
-        tracks.emplace_back(image_prefix + ".iso", TrackType::MODE1_2048);
+        tracks.push_back(CueEntry{ image_prefix + ".iso", TrackType::MODE1_2048, 0 });
     }
     else
         throw_line("image file not found");
@@ -58,12 +58,13 @@ export int redumper_info(Context &ctx, Options &options)
         std::shared_ptr<DataReader> form1_reader;
         std::shared_ptr<DataReader> emulated_disk_reader;
 
-        if(track_type_is_data_iso(t.second))
-            form1_reader = std::make_shared<Image_ISO_Reader>(t.first);
-        else if(track_type_is_data_raw(t.second))
+        if(track_type_is_data_iso(t.track_type))
+            form1_reader = std::make_shared<Image_ISO_Reader>(t.filename);
+        else if(track_type_is_data_raw(t.track_type))
         {
-            raw_reader = std::make_shared<Image_RAW_Reader>(t.first);
-            form1_reader = std::make_shared<Image_BIN_Reader>(t.first);
+            // raw systems cover the whole file, pregap included
+            raw_reader = std::make_shared<Image_RAW_Reader>(t.filename);
+            form1_reader = std::make_shared<Image_BIN_Reader>(t.filename, t.pregap);
         }
 
         if(form1_reader)
@@ -85,7 +86,7 @@ export int redumper_info(Context &ctx, Options &options)
                 continue;
 
             std::stringstream ss;
-            system->printInfo(ss, reader.get(), t.first);
+            system->printInfo(ss, reader.get(), t.filename);
 
             if(ss.rdbuf()->in_avail())
             {
@@ -93,7 +94,7 @@ export int redumper_info(Context &ctx, Options &options)
                     LOG("");
                 separate_nl = true;
 
-                LOG("{} [{}]:", system->getName(), std::filesystem::path(t.first).filename().string());
+                LOG("{} [{}]:", system->getName(), std::filesystem::path(t.filename).filename().string());
                 LOG_F("{}", ss.str());
             }
         }

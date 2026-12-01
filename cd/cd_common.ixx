@@ -689,15 +689,43 @@ export std::string track_extract_basename(std::string str)
 }
 
 
-export std::list<std::pair<std::string, TrackType>> cue_get_entries(const std::filesystem::path &cue_path)
+export struct CueEntry
 {
-    std::list<std::pair<std::string, TrackType>> entries;
+    std::string filename;
+    TrackType track_type;
+    // sectors from the file start to INDEX 01
+    uint32_t pregap;
+};
+
+
+// CUE index time counts from the file start
+uint32_t cue_index_sectors(const std::string &time)
+{
+    std::vector<uint64_t> values;
+    for(auto const &v : tokenize(time, ":", nullptr))
+        if(auto value = str_to_uint64(v); value)
+            values.push_back(*value);
+
+    if(values.size() != 3)
+        throw_line("unexpected CUE index time ({})", time);
+
+    return MSF_LIMIT.f * (MSF_LIMIT.s * values[0] + values[1]) + values[2];
+}
+
+
+export std::list<CueEntry> cue_get_entries(const std::filesystem::path &cue_path)
+{
+    std::list<CueEntry> entries;
 
     std::fstream fs(cue_path, std::fstream::in);
     if(!fs.is_open())
         throw_line("unable to open file ({})", cue_path.filename().string());
 
-    std::pair<std::string, TrackType> entry;
+    CueEntry entry;
+    entry.track_type = TrackType::UNKNOWN;
+    entry.pregap = 0;
+    // only the first track of a file makes an entry
+    bool entry_track = false;
     std::string line;
     while(std::getline(fs, line))
     {
@@ -705,36 +733,41 @@ export std::list<std::pair<std::string, TrackType>> cue_get_entries(const std::f
         if(tokens.size() == 3)
         {
             if(tokens[0] == "FILE")
-                entry.first = tokens[1];
-            else if(tokens[0] == "TRACK" && !entry.first.empty())
+                entry.filename = tokens[1];
+            else if(tokens[0] == "TRACK" && !entry.filename.empty())
             {
                 if(tokens[2] == "AUDIO")
-                    entry.second = TrackType::AUDIO;
+                    entry.track_type = TrackType::AUDIO;
                 else if(tokens[2] == "MODE1/2352")
-                    entry.second = TrackType::MODE1_2352;
+                    entry.track_type = TrackType::MODE1_2352;
                 else if(tokens[2] == "MODE2/2352")
-                    entry.second = TrackType::MODE2_2352;
+                    entry.track_type = TrackType::MODE2_2352;
                 else if(tokens[2] == "CDI/2352")
-                    entry.second = TrackType::CDI_2352;
+                    entry.track_type = TrackType::CDI_2352;
                 else if(tokens[2] == "MODE1/2048")
-                    entry.second = TrackType::MODE1_2048;
+                    entry.track_type = TrackType::MODE1_2048;
                 else if(tokens[2] == "MODE2/2336")
-                    entry.second = TrackType::MODE2_2336;
+                    entry.track_type = TrackType::MODE2_2336;
                 else if(tokens[2] == "CDI/2336")
-                    entry.second = TrackType::CDI_2336;
+                    entry.track_type = TrackType::CDI_2336;
                 else if(tokens[2] == "CDG")
-                    entry.second = TrackType::CDG;
+                    entry.track_type = TrackType::CDG;
                 else if(tokens[2] == "MODE0/2352")
-                    entry.second = TrackType::MODE0_2352;
+                    entry.track_type = TrackType::MODE0_2352;
                 else if(tokens[2] == "MODE2/2048")
-                    entry.second = TrackType::MODE2_2048;
+                    entry.track_type = TrackType::MODE2_2048;
                 else if(tokens[2] == "MODE2/2324")
-                    entry.second = TrackType::MODE2_2324;
+                    entry.track_type = TrackType::MODE2_2324;
                 else
-                    entry.second = TrackType::UNKNOWN;
+                    entry.track_type = TrackType::UNKNOWN;
                 entries.push_back(entry);
-                entry.first.clear();
+                entry.filename.clear();
+                entry_track = true;
             }
+            else if(tokens[0] == "TRACK")
+                entry_track = false;
+            else if(tokens[0] == "INDEX" && tokens[1] == "01" && entry_track)
+                entries.back().pregap = cue_index_sectors(tokens[2]);
         }
     }
 

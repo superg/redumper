@@ -67,7 +67,7 @@ export int redumper_hash(Context &ctx, Options &options)
         if(std::filesystem::exists(image_prefix + ".cue"))
         {
             for(auto const &t : cue_get_entries(image_prefix + ".cue"))
-                files.push_back(std::filesystem::path(options.image_path) / t.first);
+                files.push_back(std::filesystem::path(options.image_path) / t.filename);
         }
         else if(std::filesystem::exists(image_prefix + ".iso"))
         {
@@ -119,7 +119,7 @@ export int redumper_hash(Context &ctx, Options &options)
                 if(!filename.starts_with(track_prefix) || !filename.ends_with(").bin"))
                     continue;
 
-                if(std::none_of(cue_entries.begin(), cue_entries.end(), [&](auto const &t) { return std::filesystem::path(t.first) == filename; }))
+                if(std::none_of(cue_entries.begin(), cue_entries.end(), [&](auto const &t) { return std::filesystem::path(t.filename) == filename; }))
                     files.push_back(entry.path());
             }
         }

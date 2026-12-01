@@ -120,8 +120,8 @@ export int redumper_fix_msf(Context &ctx, Options &options)
     std::list<std::filesystem::path> tracks;
     if(std::filesystem::exists(image_prefix + ".cue"))
         for(auto const &t : cue_get_entries(image_prefix + ".cue"))
-            if(track_type_is_data_raw(t.second))
-                tracks.push_back(std::filesystem::path(options.image_path) / t.first);
+            if(track_type_is_data_raw(t.track_type))
+                tracks.push_back(std::filesystem::path(options.image_path) / t.filename);
 
     if(tracks.empty())
         throw_line("no files to process");
@@ -194,11 +194,11 @@ export int redumper_fix_msf_shift(Context &ctx, Options &options)
 
     auto tracks = cue_get_entries(image_prefix + ".cue");
     if(tracks.size() != 1
-        || (tracks.front().second != TrackType::MODE1_2352 && tracks.front().second != TrackType::MODE2_2352 && tracks.front().second != TrackType::CDI_2352
-            && tracks.front().second != TrackType::MODE0_2352))
+        || (tracks.front().track_type != TrackType::MODE1_2352 && tracks.front().track_type != TrackType::MODE2_2352 && tracks.front().track_type != TrackType::CDI_2352
+            && tracks.front().track_type != TrackType::MODE0_2352))
         throw_line("no files to process");
 
-    auto t = std::filesystem::path(options.image_path) / tracks.front().first;
+    auto t = std::filesystem::path(options.image_path) / tracks.front().filename;
     uint32_t sectors_count = std::filesystem::file_size(t) / sizeof(Sector);
     std::fstream fs(t, std::fstream::binary | std::fstream::in);
     std::fstream fs_out(t.string() + ".fixed", std::fstream::binary | std::fstream::out);
@@ -239,11 +239,11 @@ export int redumper_trim(Context &ctx, Options &options)
 
     auto tracks = cue_get_entries(image_prefix + ".cue");
     if(tracks.size() != 1
-        || (tracks.front().second != TrackType::MODE1_2352 && tracks.front().second != TrackType::MODE2_2352 && tracks.front().second != TrackType::CDI_2352
-            && tracks.front().second != TrackType::MODE0_2352))
+        || (tracks.front().track_type != TrackType::MODE1_2352 && tracks.front().track_type != TrackType::MODE2_2352 && tracks.front().track_type != TrackType::CDI_2352
+            && tracks.front().track_type != TrackType::MODE0_2352))
         throw_line("no files to process");
 
-    auto t = std::filesystem::path(options.image_path) / tracks.front().first;
+    auto t = std::filesystem::path(options.image_path) / tracks.front().filename;
     uint32_t sectors_count = std::filesystem::file_size(t) / sizeof(Sector);
     std::fstream fs(t, std::fstream::binary | std::fstream::in);
     std::fstream fs_out(t.string() + ".fixed", std::fstream::binary | std::fstream::out);

@@ -85,7 +85,7 @@ void erase_sector(uint8_t *s, bool iso)
 }
 
 
-void skeleton(const std::string &image_prefix, const std::string &image_path, bool iso, Options &options)
+void skeleton(const std::string &image_prefix, const std::string &image_path, bool iso, uint32_t pregap, Options &options)
 {
     std::filesystem::path skeleton_path(image_prefix + ".skeleton");
     std::filesystem::path hash_path(image_prefix + ".hash");
@@ -97,11 +97,12 @@ void skeleton(const std::string &image_prefix, const std::string &image_path, bo
     if(iso)
         data_reader = std::make_unique<Image_ISO_Reader>(image_path);
     else
-        data_reader = std::make_unique<Image_BIN_Reader>(image_path);
+        data_reader = std::make_unique<Image_BIN_Reader>(image_path, pregap);
 
     uint32_t sectors_count = std::filesystem::file_size(image_path) / (iso ? FORM1_DATA_SIZE : CD_DATA_SIZE);
 
-    auto area_map = iso9660::area_map(data_reader.get(), sectors_count);
+    // the filesystem starts at INDEX 01
+    auto area_map = iso9660::area_map(data_reader.get(), sectors_count - pregap);
     if(area_map.empty())
         return;
 
@@ -178,7 +179,7 @@ void skeleton(const std::string &image_prefix, const std::string &image_path, bo
         if(image_fs.fail())
             throw_line("read failed ({})", image_path);
 
-        if(inside_contents(contents, s + area_map[0].lba))
+        if(s >= pregap && inside_contents(contents, s - pregap + area_map[0].lba))
             erase_sector(sector.data(), iso);
 
         skeleton_fs.write((char *)sector.data(), sector.size());
@@ -202,17 +203,19 @@ export int redumper_skeleton(Context &ctx, Options &options)
         for(auto const &t : cue_get_entries(image_prefix + ".cue"))
         {
             // skip audio tracks
-            if(!track_type_is_data(t.second))
+            if(!track_type_is_data(t.track_type))
                 continue;
 
-            auto track_prefix = (std::filesystem::path(options.image_path) / std::filesystem::path(t.first).stem()).string();
+            auto track_prefix = (std::filesystem::path(options.image_path) / std::filesystem::path(t.filename).stem()).string();
 
-            skeleton(track_prefix, (std::filesystem::path(options.image_path) / t.first).string(), track_type_is_data_iso(t.second), options);
+            // the ISO reader starts at the file start, so such a track takes no pregap
+            bool iso = track_type_is_data_iso(t.track_type);
+            skeleton(track_prefix, (std::filesystem::path(options.image_path) / t.filename).string(), iso, iso ? 0 : t.pregap, options);
         }
     }
     else if(std::filesystem::exists(image_prefix + ".iso"))
     {
-        skeleton(image_prefix, image_prefix + ".iso", true, options);
+        skeleton(image_prefix, image_prefix + ".iso", true, 0, options);
     }
     else
         throw_line("image file not found");

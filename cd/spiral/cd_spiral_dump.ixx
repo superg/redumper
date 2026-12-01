@@ -230,6 +230,7 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
         lba_end = 45000;
 
     bool last_session_message = false;
+    bool bleem = false;
     SignalINT signal;
     uint32_t lba_index = 0;
     // checked before each command as well, so no batch is read when the previous one ended right at the limit
@@ -277,7 +278,21 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
                     {
                         int32_t lba = BCDMSF_to_LBA(q.mode1.a_msf);
                         if(q_candidate && lba - q_candidate->first == (int32_t)(lba_index - q_candidate->second))
+                        {
                             q_lba = { lba, lba_index };
+
+                            // a bleem! disc declares its session 2 lead-out early and no session after it, so a lead-out that starts past the limit is the
+                            // real one and the next program area follows it
+                            if(bleem && q.mode1.tno == CD_LEADOUT_TRACK_NUMBER && lba_end)
+                            {
+                                int32_t leadout_lba = lba - (BCDMSF_to_LBA(q.mode1.msf) - MSF_LBA_SHIFT);
+                                if(leadout_lba >= *lba_end)
+                                {
+                                    lba_end = leadout_lba + (int32_t)(CD_LEADOUT_MIN_SIZE + CD_LEADIN_MIN_SIZE + CD_PREGAP_SIZE);
+                                    LOG_R("real session lead-out detected (LBA: {:6})", leadout_lba);
+                                }
+                            }
+                        }
                         q_candidate = { lba, lba_index };
                     }
                     // lead-in
@@ -296,6 +311,12 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
                 }
                 else if(q.adr == 5)
                 {
+                    if(!bleem && bleem_point(q))
+                    {
+                        bleem = true;
+                        LOG_R("bleem! disc detected");
+                    }
+
                     if(!q.mode1.tno && q.mode1.point_index == 0xB0)
                     {
                         if(q.mode1.msf.m == 0xFF && q.mode1.msf.s == 0xFF && q.mode1.msf.f == 0xFF)

@@ -2,6 +2,7 @@ module;
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -13,6 +14,7 @@ module;
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -98,7 +100,8 @@ FULL_TOC_Descriptor encode_spiral_full_toc_entry(uint8_t session_number, const C
                 decode_fields({ 4, 5, 6 });
             decode_fields({ 7, 8, 9, 10 });
         }
-        else if(q.mode1.point_index >= 0xB1 && q.mode1.point_index <= 0xB4)
+        // B1 stays raw, a disc can hold bytes there that are not valid BCD and would not survive the conversion
+        else if(q.mode1.point_index >= 0xB2 && q.mode1.point_index <= 0xB4)
             decode_fields({ 4, 5, 6, 7, 8, 9, 10 });
         else if(q.mode1.point_index == 0xC0)
             decode_fields({ 8, 9, 10 });
@@ -403,6 +406,53 @@ export auto analyze_spiral_subcode(std::fstream &fs, uint32_t entry_size, int32_
 }
 
 
+// bleem! for Dreamcast discs spell BLEEMDC in the BCD fields of lead-in ADR 5 point B2
+export bool bleem_point(const ChannelQ &q)
+{
+    constexpr std::string_view MAGIC("BLEEMDC");
+    // the text follows ADR/control, TNO and POINT
+    constexpr size_t MAGIC_OFFSET = 3;
+
+    if(q.adr != 5 || q.mode1.tno || q.mode1.point_index != 0xB2)
+        return false;
+
+    for(size_t i = 0; i < MAGIC.size(); ++i)
+        if(bcd_decode(q.raw[MAGIC_OFFSET + i]) != MAGIC[i])
+            return false;
+
+    return true;
+}
+
+
+bool bleem_disc(const std::vector<SpiralTOCEntries> &sessions)
+{
+    for(const auto &entries : sessions)
+        if(auto entry = entries.find({ 5, 0xB2 }); entry != entries.end() && bleem_point(entry->second))
+            return true;
+
+    return false;
+}
+
+
+// for a disc that repeats address ranges along the spiral, a stretch whose addresses leave the counted position is placed right after the previous one
+void rebase_segments(std::vector<std::pair<int32_t, int32_t>> &segments)
+{
+    // a relock moves back by up to a few hundred sectors, a stretch change by thousands
+    constexpr int32_t STRETCH_JUMP_MIN = 1000;
+
+    int32_t offset = 0;
+    for(size_t i = 1; i < segments.size(); ++i)
+    {
+        int32_t position = segments[i - 1].second + (segments[i].first - segments[i - 1].first);
+        int32_t address = segments[i].second;
+        // a stretch whose addresses agree with the counted position is back on the true addresses of the disc
+        if(std::abs(address + offset - position) >= STRETCH_JUMP_MIN)
+            offset = std::abs(address - position) < STRETCH_JUMP_MIN ? 0 : position - address;
+        segments[i].second = address + offset;
+    }
+}
+
+
 // later segments win at overlapping LBAs, so a sector they cover is never taken from an earlier segment
 bool segment_superseded(const std::vector<std::pair<int32_t, int32_t>> &segments, size_t segment_index, int32_t sectors_count, int32_t lba)
 {
@@ -446,6 +496,12 @@ export int redumper_spiral_refine(Context &, Options &options)
 
     auto sectors_count = (int32_t)scale_up(std::filesystem::file_size(capture_prefix + ".sub.raw"), CD_SUBCODE_SIZE);
     auto [sessions, segments, cd_texts, pma] = analyze_spiral_subcode(fs_sub, CD_SUBCODE_SIZE, sectors_count, sub_buffer);
+
+    bool bleem = bleem_disc(sessions);
+    if(bleem)
+        LOG("bleem! disc detected");
+    if(bleem || options.spiraldrive_positional)
+        rebase_segments(segments);
 
     // the image needs a capture that reaches the program area, a wobble capture may end before it
     if(int32_t zero_index = -segments.front().second; zero_index >= sectors_count)

@@ -80,6 +80,7 @@ export struct Options
     int spiraldrive_leadout_sectors;
     int spiraldrive_batch_size;
     std::string spiraldrive_capture;
+    bool spiraldrive_positional;
     bool overread_leadout;
     bool force_unscrambled;
     bool force_refine;
@@ -143,6 +144,7 @@ export struct Options
         , spiraldrive_dreamcast_disable(false)
         , spiraldrive_leadout_sectors(SPIRALDRIVE_LEADOUT_SECTORS_DEFAULT)
         , spiraldrive_batch_size(SPIRALDRIVE_BATCH_SIZE_DEFAULT)
+        , spiraldrive_positional(false)
         , overread_leadout(false)
         , force_unscrambled(false)
         , force_refine(false)
@@ -340,6 +342,8 @@ export struct Options
                         i_value = &spiraldrive_batch_size;
                     else if(key == "--spiraldrive-capture")
                         s_value = &spiraldrive_capture;
+                    else if(key == "--spiraldrive-positional")
+                        spiraldrive_positional = true;
                     else if(key == "--overread-leadout")
                         overread_leadout = true;
                     else if(key == "--force-unscrambled")
@@ -501,6 +505,7 @@ export struct Options
         LOG("\t--spiraldrive-leadout-sectors=VALUE\tnumber of lead-out sectors to overread (default: {})", SPIRALDRIVE_LEADOUT_SECTORS_DEFAULT);
         LOG("\t--spiraldrive-batch-size=VALUE  \tnumber of frames per read command (default: {})", SPIRALDRIVE_BATCH_SIZE_DEFAULT);
         LOG("\t--spiraldrive-capture=VALUE     \tcapture files prefix to refine the image from (default: image prefix)");
+        LOG("	--spiraldrive-positional        	place capture stretches whose addresses repeat along the spiral by frame count");
         LOG("");
         LOG("\t(miscellaneous)");
         LOG("\t--continue=VALUE                \tcontinue \"disc\" command starting from VALUE command");

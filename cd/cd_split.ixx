@@ -1102,10 +1102,10 @@ bool bleem_detect(const std::vector<uint8_t> &full_toc_buffer)
 }
 
 
-// the first lead-out Q that sits at its own address, a misplaced image has none
-int32_t bleem_leadout(const std::vector<ChannelQ> &subq, int32_t lba_from)
+// the first lead-out Q of the range that sits at its own address, a misplaced image has none
+int32_t bleem_leadout(const std::vector<ChannelQ> &subq, int32_t lba_from, int32_t lba_to)
 {
-    for(int32_t lba = lba_from; lba - LBA_START < (int32_t)subq.size(); ++lba)
+    for(int32_t lba = lba_from; lba < lba_to && lba - LBA_START < (int32_t)subq.size(); ++lba)
     {
         const auto &q = subq[lba - LBA_START];
         if(q.isValid() && q.adr == 1 && q.mode1.tno == CD_LEADOUT_TRACK_NUMBER && BCDMSF_to_LBA(q.mode1.a_msf) == lba)
@@ -1142,15 +1142,16 @@ TOC bleem_toc(const std::vector<uint8_t> &full_toc_buffer, const std::vector<Cha
     if(tracks.size() < 2 || tracks.back().track_number != leadout_track)
         throw_line("unexpected bleem! session 2 tracks (count: {})", tracks.size());
 
-    auto &leadout = tracks.back();
-    leadout.lba_start = bleem_leadout(subq, tracks.front().lba_start);
-    leadout.lba_end = leadout.lba_start;
-    leadout.indices.assign(1, leadout.lba_start);
-
     auto &session3_tracks = toc.sessions[2].tracks;
     if(session3_tracks.size() != 2)
         throw_line("unexpected bleem! session 3 tracks (count: {})", session3_tracks.size());
     session3_tracks.front().track_number = last_track + 1;
+
+    // the search stops at session 3, which has a lead-out of its own
+    auto &leadout = tracks.back();
+    leadout.lba_start = bleem_leadout(subq, tracks.front().lba_start, session3_tracks.front().lba_start);
+    leadout.lba_end = leadout.lba_start;
+    leadout.indices.assign(1, leadout.lba_start);
 
     return toc;
 }

@@ -208,7 +208,9 @@ export int redumper_skeleton(Context &ctx, Options &options)
 
             auto track_prefix = (std::filesystem::path(options.image_path) / std::filesystem::path(t.filename).stem()).string();
 
-            skeleton(track_prefix, (std::filesystem::path(options.image_path) / t.filename).string(), track_type_is_data_iso(t.track_type), t.pregap, options);
+            // the ISO reader starts at the file start, so such a track takes no pregap
+            bool iso = track_type_is_data_iso(t.track_type);
+            skeleton(track_prefix, (std::filesystem::path(options.image_path) / t.filename).string(), iso, iso ? 0 : t.pregap, options);
         }
     }
     else if(std::filesystem::exists(image_prefix + ".iso"))

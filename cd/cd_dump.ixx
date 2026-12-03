@@ -419,7 +419,9 @@ export bool redumper_dump_cd(Context &ctx, const Options &options, bool dump)
 
             bool slow_sector = std::chrono::duration_cast<std::chrono::seconds>(read_time_stop - read_time_start).count() > SLOW_SECTOR_TIMEOUT;
             auto session_gap_range = find_range(session_gaps, lba);
-            if(session_gap_range != nullptr && slow_sector)
+            // GD-ROM: nothing is readable between SD and HD areas, the first error ends the SD lead-out
+            bool gap_error = options.spiraldrive_dreamcast && (status.status_code || c2_bits_count(sector_c2));
+            if(session_gap_range != nullptr && (slow_sector || gap_error))
             {
                 LOG_R("[LBA: {:6}] session gap jump (LBA: {:6})", lba, session_gap_range->end);
 

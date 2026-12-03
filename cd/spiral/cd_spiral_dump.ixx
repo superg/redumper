@@ -123,10 +123,17 @@ void convert_spiral_wobble(const std::string &image_prefix, int32_t batch_size)
     auto sectors_count = (int32_t)scale_up(std::filesystem::file_size(image_prefix + ".subq.raw"), sizeof(ChannelQ));
     auto segments = std::get<1>(analyze_spiral_subcode(fs_subq, sizeof(ChannelQ), sectors_count, subq_buffer));
 
-    // characters span several sectors, so the whole envelope is decoded in capture order
+    // characters span several sectors, so the envelope of each segment is decoded whole, a character cannot continue across a jump
     std::vector<uint8_t> wbl_buffer((size_t)sectors_count * C4_WBL_SIZE);
     read_entry(fs_wbl, wbl_buffer.data(), C4_WBL_SIZE, 0, sectors_count, 0, 0);
-    auto characters = decode_spiral_wobble(wbl_buffer);
+    std::vector<std::pair<size_t, uint8_t>> characters;
+    for(size_t i = 0; i < segments.size(); ++i)
+    {
+        size_t slot_start = (size_t)segments[i].first * C4_WBL_SIZE;
+        size_t slot_end = (size_t)(i + 1 < segments.size() ? segments[i + 1].first : sectors_count) * C4_WBL_SIZE;
+        for(auto [slot, character] : decode_spiral_wobble(std::span<const uint8_t>(wbl_buffer).subspan(slot_start, slot_end - slot_start)))
+            characters.emplace_back(slot_start + slot, character);
+    }
     LOG("wobble characters: {}", characters.size());
 
     // one byte per character time on the disc scale from LBA_START, zero where no character is found

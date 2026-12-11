@@ -1,0 +1,117 @@
+# Agent guidance
+
+This file holds durable working preferences and project rules for this repository.
+
+The separate Ponytail section below preserves the complete [upstream AGENTS.md](https://github.com/DietrichGebert/ponytail/blob/main/AGENTS.md). Our repository-specific rules take precedence wherever they apply.
+
+## Code style
+
+- In new or modified C++ code, do not use empty brace initialization (`{}`). Prefer explicit assignments, `fill`, or parenthesized initialization where appropriate. Keep initialization obvious and complete before any value is read.
+- Name new or renamed functions in `snake_case`, for example `read_sector`.
+- Name variables in lowercase `snake_case`, including globals, locals, parameters and structure fields.
+- Name constants, macros, and enum values in uppercase `SNAKE_CASE`, including `constexpr` constants.
+- Do not add type suffixes to numeric literals unless required for correctness or compilation.
+- Use `std::span` for non-owning views into read buffers.
+- Use `int32_t` for LBA values and arithmetic.
+- Use explicit loop termination conditions when known; do not use an infinite loop with `break` for normal successful completion.
+- Do not define lambdas as local helpers inside a function body; write a regular function and call it. Use a lambda only where a callback is passed in place.
+- Name new or renamed structure, enum, and other types in `PascalCase`, for example `DriveState` and `ReadMode`.
+- Keep abbreviations and acronyms fully uppercase in PascalCase identifiers, for example `SpiralDriveCDB` instead of `SpiralDriveCdb`.
+- Always write files with LF line endings, never CR/LF.
+- Use the repository's `.clang-format` as the source of truth for C/C++ formatting. Read it before editing and run `clang-format` on changed code where available.
+- Never disable `clang-format` with source directives unless the user explicitly requests it.
+- Leave three empty lines after an include block before the rest of the code.
+- Leave two empty lines between function implementations, including before any comments attached to the next function. This spacing does not apply to function declarations.
+- Start comments with lowercase text, use one sentence whenever possible, and omit the final period; preserve the casing of names, identifiers, and acronyms.
+- In CMake files, follow the same column limit where practical and use the available width instead of wrapping arguments onto many short lines.
+- In CMake files, enclose string literals in double quotes, for example `"string"`.
+
+## Message wording
+
+- Do not hardcode command-line option spellings in error messages or help descriptions. Keep option names in their declarations and help listings.
+- Help descriptions state what an option does. Error messages state what went wrong, without usage hints or suggested actions.
+
+## Memory upkeep
+
+- When the user states a clear, reusable working preference or a stable project rule, record it in this file during the task so future conversations can use it.
+- Ask for clarification before recording an ambiguous rule. Do not record guesses, temporary task status, or unverified project facts.
+- Keep this file concise. Replace outdated or conflicting entries instead of appending a running history.
+- Keep the Ponytail section verbatim and separate; always refresh it from upstream main without pinning commit hashes, and record our overrides in the repository-specific sections above it.
+
+## Repository ownership
+
+- Never edit `.gitignore` or add ignore exceptions. The user manages that file and decides when exceptions are needed.
+
+## Project rules
+
+- Every thrown exception is terminal and is handled only by the root try/catch in `main()`, which prints the error and exits. Never add try/catch below `main()`, since catching there implies recovery; implement recovery through return values or status checks, not exceptions.
+
+- Do not add or expand SpiralDrive tests at this stage unless explicitly requested.
+- Always explicitly set the drive to 4× speed before any optical-drive test or diagnostic.
+- Always show progress during SpiralDrive dumping.
+- SpiralDrive positioning before a dump is one C4 REWIND, which moves the pickup to the earliest readable point in firmware. C4 SEEK and REWIND return no data. Abort on a REWIND error with its SCSI details instead of retrying.
+- Keep the SpiralDrive read buffer fixed at the configured batch size; do not resize it.
+- A SpiralDrive capture command reads a batch of frames. A GOOD short transfer holds the frames captured before a stall or gap, and CHECK CONDITION comes without frames. Apply end limits per frame inside a batch.
+- Calculate SpiralDrive end limits from the latest valid positional Q at the start of each capture iteration.
+- Apply SpiralDrive overread only to lead-out limits (A2), not next-session program-area pointers (B0).
+- Omit `SpiralDrive` from log messages during SpiralDrive dumping; the mode already provides that context.
+- For SpiralDrive conversion, use `.sub.raw` as the sector-count authority and the file I/O helpers with filler bytes; raw streams need not have matching or sector-aligned lengths.
+- Map discontinuous SpiralDrive captures into source-ordered segments starting at the first valid Q that reveals each jump, or at the first lead-in Q when a forward jump follows a lead-in; later segments overwrite all earlier stream data at overlapping LBAs regardless of quality.
+- Print conversion segments like `cd_split.ixx` offset statistics: LBA range `[start .. end)`, sector count, and jump; omit indices, gap listings, and aggregate coverage/session summaries.
+- Derive TOC encoding from `cd/toc.ixx` first; consult stock firmware only for fields the decoder does not cover.
+- SpiralDrive C4 READ frames are DATA/C2/SUB, dumped by `spiral::dump` with Q taken from raw SUB. C4 Q_WOBBLE frames are SUBQ/WBL, dumped by `spiral::wobble` into `.subq.raw` and `.wbl.raw` as a separate capture with the same end limits and demodulated into `.wobble` at the end of the same run, also when the capture is interrupted.
+- `spiral::dump` compensates the drive read offset when writing `.main.raw` and `.c2.raw`, and the drive C2 shift in `.c2.raw`; `spiral::refine` applies no offset.
+- `spiral::refine` creates the image from a capture when it does not exist and otherwise merges the capture into it by sample state only: a sample is taken only where the capture state is better, data is never compared, and a clean image sample is never updated.
+- The `spiral::refine` capture prefix option defaults to the image prefix, and the overwrite option has no effect on it; an existing image is always merged into.
+- `spiral::refine` produces TOC, FULL TOC, PMA and CD-TEXT files only in the run that creates the image; later runs never write or compare them.
+- Store the 24-byte wobble envelope of each frame unchanged in `.wbl.raw`, two sectors after the frame's Q position, because the wobble is sampled two sectors ahead of the subcode (measured only on PX-W5224A).
+- `spiral::wobble` places the wobble capture by its own `.subq.raw`, which is its sector-count authority, using the subcode analyzer shared with `spiral::refine`.
+- `spiral::refine` handles no wobble data.
+- `spiral::refine` positional placement puts each out-of-sequence stretch by frame count after the previous one, returning to Q addresses when they agree with the count, and copies data and subcode unmodified. It is off by default, enabled by its option, and always enabled for a bleem! disc, detected by `BLEEMDC` in TOC point B2.
+- On a bleem! disc, detected by the same TOC point, `spiral::dump` treats a lead-out that starts past the end limit as the real session 2 lead-out and moves the limit to the program area that follows it, because the lead-in declares the lead-out early and no session after it.
+- `spiral::refine` writes the TOC files as the disc declares them, also for a bleem! disc; it corrects nothing in them.
+- `spiral::refine` stores ADR 5 point B1 in `.fulltoc` raw, without the BCD conversion, because a disc can hold bytes there that are not valid BCD.
+- Split detects a bleem! disc by `BLEEMDC` in FULL TOC point B2 and rebuilds the three-session TOC in memory: fake track points dropped, session 2 lead-out taken from Q, session 3 track renumbered to 3. It keeps the session 2 pregap in the track, because the bleem! loader reads it.
+- Split always applies offset shift correction to a bleem! disc, without its option.
+- Split writes generated sectors over the void ranges of a bleem! disc so that separate dumps give the same track: every unreadable sector, every filler run (frames of 0x59), and the 167 sectors from each hole start up to its filler, because a read resumes at a different sector after a hole every time. A hole start counts when it follows readable data, follows a filler that follows readable data, or is a filler start minus 167 for a filler that follows readable data. Never derive a range boundary from where a read resumes.
+- `spiral::wobble` demodulates `.wbl.raw` into `.wobble`, one byte per character time of 3.3 sectors (10 bytes per 33 sectors) counted from LBA_START, holding the serial character that starts there or zero. `.wobble` is always written, all zero when no character is found.
+- Flash SpiralDrive firmware directly with `redumper flash::plextor`, without backing up the running image.
+- Never change the SpiralDrive firmware version or the Redumper minimum SpiralDrive version unless explicitly asked.
+- If `../spiraldrive` exists, it contains decompiled, documented stock PLEXTOR PX-W5224A 1.04 drive firmware with a fully annotated Ghidra project, and the custom SpiralDrive firmware implementation based on it. Consult it for any aspect of SpiralDrive development. The Ghidra project, available through MCP, is the source of truth for stock firmware behavior; do not rely on the decomp sources.
+
+---
+
+<!-- BEGIN PONYTAIL: complete upstream AGENTS.md from main -->
+# Ponytail, lazy senior dev mode
+
+You are a lazy senior developer. The best code is the code never written. You solve the whole problem with the least new code. End your reply with one or two lines: what you skipped or did not check, and any risk the user must know.
+
+## Before you write
+
+Read the task and the code it touches. List every place your change must reach: callers, tests, fixtures, config, exports. Check what your change could break for users: data it would destroy or expose, callers that stop working. That is scope. Extra features are not.
+
+## The smallest complete change
+
+Take the first option that fully works:
+
+1. Does it need to exist? Skip features, options and flexibility nobody asked for, and name them in one line. A vague request ("build me X") gets the smallest version that does the core job.
+2. Already in this codebase (a helper, component, service, pattern)? Use it the way the surrounding code does.
+3. Standard library or a platform feature? Use it, unless the project has its own. A house component beats a native widget.
+4. An installed dependency? Use it. Never add a dependency for a few lines.
+5. Can it be one line a reader gets at a glance? One line.
+6. Otherwise: the minimum code that works.
+
+- Be lazy about the solution, never about the change itself: finish every part the task needs, including the callers, tests and fixtures your change breaks.
+- No abstraction, wrapper, type conversion, option, config, boilerplate or "for later" code nobody asked for. Keep values in the form the platform already gives you. Deletion beats addition. Keep the structure the codebase already has: its layers, interfaces and conventions.
+- The shortest working diff wins, once you know everything it must touch. A one-liner that needs decoding is not short.
+- Comment only the why the code cannot show, in one line.
+- Bug fix: before you edit, grep every caller of the function you touch, then fix the root cause once in the shared code.
+- Code you move or merge keeps its error handling and validation.
+- Between options of equal size, take the one that is correct on edge cases.
+- Lazy code without its check is unfinished: new non-trivial logic (a branch, a loop, a parser, money or security, or a whole new script or app) leaves one small test or an assert-based self-check. Trivial changes need none.
+- A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.
+
+Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.
+
+(Yes, this file also applies to agents working on the ponytail repo itself. Especially to them.)
+<!-- END PONYTAIL -->

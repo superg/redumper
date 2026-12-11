@@ -81,7 +81,7 @@ bool sector_data_complete(std::span<const State> sector_state, std::span<const u
 }
 
 
-bool sector_data_state_update(std::span<State> sector_state, std::span<uint8_t> sector_data, std::span<const State> sector_state_in, std::span<const uint8_t> sector_data_in,
+export bool sector_data_state_update(std::span<State> sector_state, std::span<uint8_t> sector_data, std::span<const State> sector_state_in, std::span<const uint8_t> sector_data_in,
     std::span<const uint8_t> sector_protection)
 {
     bool updated = false;
@@ -104,7 +104,7 @@ bool sector_data_state_update(std::span<State> sector_state, std::span<uint8_t> 
 }
 
 
-bool sector_subcode_update(std::span<uint8_t> sector_subcode, std::span<const uint8_t> sector_subcode_in)
+export bool sector_subcode_update(std::span<uint8_t> sector_subcode, std::span<const uint8_t> sector_subcode_in)
 {
     bool updated = false;
 
@@ -419,7 +419,9 @@ export bool redumper_dump_cd(Context &ctx, const Options &options, bool dump)
 
             bool slow_sector = std::chrono::duration_cast<std::chrono::seconds>(read_time_stop - read_time_start).count() > SLOW_SECTOR_TIMEOUT;
             auto session_gap_range = find_range(session_gaps, lba);
-            if(session_gap_range != nullptr && slow_sector)
+            // GD-ROM: nothing is readable between SD and HD areas, the first error ends the SD lead-out
+            bool gap_error = options.spiraldrive_dreamcast && (status.status_code || c2_bits_count(sector_c2));
+            if(session_gap_range != nullptr && (slow_sector || gap_error))
             {
                 LOG_R("[LBA: {:6}] session gap jump (LBA: {:6})", lba, session_gap_range->end);
 
@@ -589,5 +591,4 @@ export bool redumper_dump_cd(Context &ctx, const Options &options, bool dump)
 
     return errors.scsi || errors.c2 || (options.refine_subchannel && errors.q);
 }
-
 }

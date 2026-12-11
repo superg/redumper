@@ -18,6 +18,7 @@ redumper is written from scratch in C++ and runs on Windows, Linux, and macOS.
 - High-level DVD, HD DVD, and Blu-ray dumping
 - Raw DVD and Blu-ray sector dumping with [OmniDrive](https://github.com/RibShark/OmniDrive) firmware
 - Nintendo GameCube, Wii, and Wii U disc dumping with OmniDrive firmware
+- Raw CD stream dumping, PlayStation wobble capture, and Dreamcast GD-ROM dumping with [SpiralDrive](https://github.com/superg/spiraldrive) firmware
 - DVD CSS key extraction and title-key recovery
 - Xbox and Xbox 360 DVD dumping with compatible Kreon or OmniDrive firmware
 - Drive capability testing and selected firmware flashing tools
@@ -174,6 +175,104 @@ redumper corrects the drive read offset during acquisition. The combined offset 
 Subchannel data is stored raw, multiplexed, and uncorrected. redumper can split from either the drive TOC or corrected Subchannel Q information without rewriting the stored subchannel data. This preserves protection-related data, including LibCrypt and SecuROM patterns, for later analysis and leaves room for future extraction of R-W content such as CD+G and CD+MIDI.
 
 Write-offset detection combines several available signals, including the difference between data-sector MSF and Subchannel Q MSF, data/audio boundaries, silence-based Perfect Audio Offset detection, and CD-i Ready data in index 0. Unless forced, splitting stops when its required sector range contains SCSI/C2 errors or cannot be read.
+
+## SpiralDrive
+
+[SpiralDrive](https://github.com/superg/spiraldrive) is custom optical drive firmware developed alongside redumper, currently available for the PLEXTOR PX-W5224A. The PX-W5224A is the initial implementation, chosen because its firmware is simple, being CD only, and support for more drives will be added. SpiralDrive keeps every stock command working and adds operations that give redumper direct access to everything the drive reads from the disc spiral. Firmware images are linked from the SpiralDrive repository and are flashed with `redumper flash::plextor`, as described in [Firmware flashing](#firmware-flashing).
+
+With a drive running SpiralDrive firmware, redumper can:
+
+- capture the PlayStation wobble, which carries the SCEx string (`spiral::wobble`)
+- enable the Dreamcast GD-ROM HD session, so that the disc appears as a standard multisession disc (`spiral::dreamcast`, `--spiraldrive-dreamcast`)
+- dump a CD or a Dreamcast GD-ROM at the lowest possible level, as one raw stream that runs from the lead-in to the lead-out (`spiral::dump`), and build a regular redumper dump from it (`spiral::refine`)
+
+### Raw stream dumping
+
+`spiral::dump` moves the pickup to the earliest readable point of the disc and captures everything the drive reads from there to the lead-out of the last session: lead-in, pre-gaps, program areas, the gaps between sessions, and lead-out. The drive never seeks, retries, or filters during the capture. The result is three capture files: main channel data (`.main.raw`), C2 error bits (`.c2.raw`), and raw subchannel (`.sub.raw`).
+
+Because the pickup only follows the spiral, the dump does not depend on the TOC, on sector addresses, or on track and session boundaries. Everything recorded on a physically continuous spiral is dumped in the order it lies on the disc, including the areas that regular read commands cannot address, and damaged areas are stored as they read, marked by their C2 bits. Where a small break makes the drive lose the track, it locks again nearby and the capture goes on from there; `spiral::refine` later places each stretch by its Q addresses. The only limit is a significant physical discontinuity of the spiral, which leaves the pickup no track to follow.
+
+For the same reason a ringed disc, or a disc with an advanced protection such as manipulated subchannel addressing, for example bleem! for Dreamcast, dumps without any slowdown: nothing in the capture waits for an address or retries a read. A bleem! disc can only be dumped with `spiral::dump`.
+
+Always set `--speed` for `spiral::dump`, because without it redumper requests the highest speed of the drive. On the PX-W5224A use a speed of 16 or lower; anything higher is too fast for a raw capture. Depending on the condition of a Dreamcast disc, C2 and subchannel can lose sync with the main data in the HD area, which makes the disc impossible to dump. If that happens, reduce the speed to 4.
+
+`spiral::dump` works on a Dreamcast GD-ROM as well: with `--spiraldrive-dreamcast` a single capture holds the SD area, the HD area, and everything between them.
+
+By default the HD session of a GD-ROM is hidden. The lead-in of the first session, the SD area, holds no pointer to a following program area, so the disc looks like a single-session disc that ends at the SD lead-out, both to a drive and to a capture that follows the pointers. That is why the option is needed in the first place.
+
+`--spiraldrive-dreamcast` has two meanings, depending on the command. With the `disc` command it enables the HD session in the drive before the dump starts, so that the regular commands can read it. With `spiral::dump` it changes nothing in the drive: it only tells the capture not to stop at the lead-out of the first session, the SD area, and to go on in search of the second one, the HD area.
+
+### Building a dump from a capture
+
+`spiral::refine` needs no drive. It reads the capture files, places every captured sector by its subchannel Q address, and writes the same dump files that the `dump` command produces, including the TOC. From there the dump is processed like any other, starting from the `split` command.
+
+When the dump files already exist, `spiral::refine` merges the capture into them instead: a sample is taken from the capture only where the capture read it without errors and the dump did not. `spiral::refine` can be run any number of times, once for every new capture of the disc. Each run is the equivalent of the ordinary `refine` command with one retry, at the lowest level: the whole disc is read once more and only the samples that were still in error are replaced. Capture the disc again, at a different speed or on a different drive, and repeat until no errors remain.
+
+By default `spiral::refine` reads the capture stored under the image name. Use `--spiraldrive-capture` to give the file prefix of another capture.
+
+`spiral::refine` reconstructs positions in one of two modes. By default every stretch of the capture goes where its Q addresses put it. With `--spiraldrive-positional`, a stretch whose addresses fall out of sequence is instead placed by frame count, directly after the previous stretch, and placement returns to the Q addresses once they agree with the count again. This mode is for discs that repeat address ranges along the spiral. It is always used for a bleem! disc, which is detected automatically.
+
+None of this means that redumper can split an arbitrary ringed disc. The dump holds everything the drive read, but the split still needs the ring edges described in some way. `--force-split` produces tracks, but a correct split that lets separate dumps of a ringed disc be verified against each other takes more: further work on the split, or an analysis of the ring edges that is provided to redumper. Treat this as advanced use.
+
+### Examples
+
+#### Get the PlayStation wobble
+
+```console
+redumper spiral::wobble --drive=<drive> --image-name=my_dump
+```
+
+This captures subchannel Q (`.subq.raw`) and the wobble signal (`.wbl.raw`) of the disc and decodes the wobble into `.wobble`. On the PX-W5224A the firmware always captures the wobble at 4x, whatever speed is requested.
+
+The wobble carries a serial stream of 250 bits per second at 1x, so one bit lasts 0.3 sectors. A character takes 11 bits (one start bit, eight data bits, two stop bits), which is 3.3 sectors. The four characters of an SCEx string therefore stretch over 13.2 sectors, and the string repeats about every 18.6 sectors, four times per second at 1x.
+
+`.wobble` holds one byte per character time, 10 bytes per 33 sectors, counted from LBA -45150, the same origin as `.scram`. A byte holds the character that starts in its character time, or zero when no character starts there, so an SCEx string shows as four character bytes followed by one or two zero bytes. Byte `N` starts at LBA `-45150 + N * 3.3`, and an LBA falls into byte `(LBA + 45150) * 10 / 33`. The lead-in ends at byte 13636 (LBA -150) and the program area starts at byte 13681 (LBA 0), so the offsets of the first and the last character in the file give the range of the disc that carries the wobble.
+
+#### Enable the Dreamcast HD session
+
+```console
+redumper spiral::dreamcast --drive=<drive>
+```
+
+The drive then reports the HD area of the GD-ROM as session 2 and reads it with regular commands. This command works on its own, so the disc can then be dumped with any other dumping tool. Ejecting the disc resets the drive to the stock single-session view. To do that without ejecting, run:
+
+```console
+redumper spiral::dreamcast --drive=<drive> --spiraldrive-dreamcast-disable
+```
+
+#### Dump a Dreamcast disc
+
+```console
+redumper disc --drive=<drive> --spiraldrive-dreamcast --retries=100 --image-name=my_dump
+```
+
+`--spiraldrive-dreamcast` enables the HD session first, and the regular redumper workflow then dumps both sessions, the SD and the HD area, in one go and splits them into tracks.
+
+#### Dump any CD or GD-ROM at the lowest level
+
+```console
+redumper spiral::dump --drive=<drive> --speed=8 --image-name=my_dump
+redumper spiral::refine --image-name=my_dump
+redumper disc --continue=split --image-name=my_dump
+```
+
+The first command captures the raw stream, the second builds the dump files from it, and the third continues the regular workflow from the track split, which needs no drive.
+
+A Dreamcast GD-ROM is dumped the same way, with `--spiraldrive-dreamcast` added to the first command only:
+
+```console
+redumper spiral::dump --drive=<drive> --speed=8 --spiraldrive-dreamcast --image-name=my_dump
+```
+
+A bleem! disc can only be dumped this way, and it needs no extra option.
+
+If the split reports errors, capture the disc again under another name, merge that capture into the dump, and repeat the split:
+
+```console
+redumper spiral::dump --drive=<drive> --speed=4 --image-name=my_dump_2
+redumper spiral::refine --image-name=my_dump --spiraldrive-capture=my_dump_2
+redumper disc --continue=split --overwrite --image-name=my_dump
+```
 
 ## Firmware flashing
 

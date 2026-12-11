@@ -1,14 +1,17 @@
 module;
+#include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <list>
 #include <map>
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -17,9 +20,6 @@ module;
 
 export module cd.split;
 
-import analyzers.analyzer;
-import analyzers.silence_analyzer;
-import analyzers.sync_analyzer;
 import cd.cd;
 import cd.cdrom;
 import cd.common;
@@ -38,6 +38,7 @@ import options;
 import range;
 import readers.image_scram_reader;
 import rom_entry;
+import scsi.mmc;
 import utils.file_io;
 import utils.logger;
 import utils.misc;
@@ -51,6 +52,15 @@ namespace gpsxre
 const uint32_t OFFSET_DEVIATION_MAX = CD_PREGAP_SIZE * CD_DATA_SIZE_SAMPLES;
 const uint32_t OFFSET_SHIFT_MAX_SECTORS = 4;
 const uint32_t OFFSET_SHIFT_SYNC_TOLERANCE = 2;
+
+
+// run of consecutive data sectors
+struct SyncRecord
+{
+    int32_t lba;
+    uint32_t count;
+    int32_t sample_offset;
+};
 
 
 int32_t byte_offset_by_magic(int32_t lba_start, int32_t lba_end, std::fstream &state_fs, std::fstream &scm_fs, const std::vector<uint8_t> &magic)
@@ -182,24 +192,27 @@ bool sector_is_protected(int32_t lba, std::shared_ptr<const OffsetManager> offse
 }
 
 
-bool check_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstream &state_fs, std::shared_ptr<const OffsetManager> offset_manager, const std::vector<Range<int32_t>> &protection,
-    bool cdr, const Options &options)
+bool check_tracks(Context &ctx, TOC &toc, std::fstream &scm_fs, std::fstream &state_fs, std::shared_ptr<const OffsetManager> offset_manager, const std::vector<Range<int32_t>> &protection, bool cdr,
+    bool gdrom, const Options &options)
 {
     bool errors = false;
 
     std::vector<State> state(CD_DATA_SIZE_SAMPLES);
 
-    for(auto const &se : toc.sessions)
+    for(auto &se : toc.sessions)
     {
         uint32_t c2_sectors_last = 0;
 
-        for(auto const &t : se.tracks)
+        for(auto &t : se.tracks)
         {
             // skip empty tracks
             if(t.lba_end == t.lba_start)
                 continue;
 
             bool data_track = t.control & (uint8_t)ChannelQ::Control::DATA;
+            // lead-in/lead-out data tracks with errors are skipped, audio ones only for GD-ROM
+            bool skip_allowed = optional_track(t.track_number) && (data_track || gdrom);
+            bool track_errors = false;
 
             uint32_t skip_samples = 0;
             uint32_t c2_samples = 0;
@@ -251,19 +264,20 @@ bool check_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
             if(c2_sectors_last > options.cdr_error_threshold)
                 c2_sectors_last = 0;
 
-            if(skip_sectors && !optional_track(t.track_number) || c2_sectors)
+            if(skip_sectors || c2_sectors)
                 LOG("errors detected, track: {}, sectors: {{SKIP: {}, C2: {}}}, samples: {{SKIP: {}, C2: {}}}", toc.getTrackString(t.track_number), skip_sectors, c2_sectors, skip_samples, c2_samples);
 
             if(skip_sectors && !optional_track(t.track_number))
-                errors = true;
-            else if(c2_sectors)
+                track_errors = true;
+            // lead-in/lead-out tracks start and end with a complete sector, skipped sectors inside are treated as C2 errors
+            else if(skip_sectors || c2_sectors)
             {
-                // CD-R specific checks
-                if(cdr)
+                // CD-R specific checks, skippable lead-in/lead-out tracks follow the regular rule
+                if(cdr && !skip_allowed)
                 {
                     // lead-in/lead-out areas may have manufacturing defects
                     if(optional_track(t.track_number))
-                        LOG("warning: CD-R lead-in/lead-out C2 errors detected");
+                        LOG("warning: CD-R lead-in/lead-out errors detected");
                     // data tracks may have leading/trailing C2 errors
                     else
                     {
@@ -274,12 +288,18 @@ bool check_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
 
                         // make sure there are no extra C2 errors except leading/trailing
                         if(c2_sectors_first + c2_sectors_last != c2_sectors)
-                            errors = true;
+                            track_errors = true;
                     }
                 }
                 else
-                    errors = true;
+                    track_errors = true;
             }
+
+            t.errors = track_errors;
+
+            // skippable tracks never fail the split
+            if(track_errors && !skip_allowed)
+                errors = true;
         }
     }
 
@@ -311,6 +331,10 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
             std::string track_string = toc.getTrackString(t.track_number);
             bool lilo = t.track_number == 0x00 || t.track_number == bcd_decode(CD_LEADOUT_TRACK_NUMBER);
             bool patched_pid = false;
+
+            // lead-in/lead-out tracks with errors are not created, the check stage already failed for those that are not skippable
+            if(lilo && t.errors && !options.force_split)
+                continue;
 
             // add session number to lead-in/lead-out track string to make filename unique
             if(lilo && toc.sessions.size() > 1)
@@ -374,7 +398,11 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
                     {
                         bool success = true;
                         if(force_descramble)
-                            scrambler.process(sector.data(), sector.data(), 0, sector.size());
+                        {
+                            // zeroed sectors are not scrambled, keep them as is, same as regular descramble
+                            if(!is_zeroed(sector.data(), sector.size()))
+                                scrambler.process(sector.data(), sector.data(), 0, sector.size());
+                        }
                         else
                             success = scrambler.descramble(sector.data(), &lba);
 
@@ -524,22 +552,89 @@ std::vector<std::pair<int32_t, int32_t>> audio_get_toc_index0_ranges(const TOC &
 }
 
 
-void analyze_scram_samples(std::fstream &scm_fs, std::fstream &state_fs, uint32_t samples_count, uint32_t batch_size, const std::list<std::shared_ptr<Analyzer>> &analyzers)
+// one pass over scrambled samples, collects silence ranges of each silence level and runs of consecutive data sectors found by sync
+void analyze_scram_samples(std::vector<std::vector<std::pair<int32_t, int32_t>>> &silence_ranges, std::vector<SyncRecord> &sync_records, std::fstream &scm_fs, std::fstream &state_fs,
+    uint32_t samples_count, uint16_t silence_threshold, uint32_t silence_samples_min)
 {
-    std::vector<uint32_t> samples(batch_size);
-    std::vector<State> state(batch_size);
+    constexpr uint32_t BATCH_SIZE = CD_DATA_SIZE_SAMPLES * 1024;
+    constexpr uint32_t SYNC_SIZE_SAMPLES = sizeof(CD_DATA_SYNC) / CD_SAMPLE_SIZE;
 
-    batch_process_range<uint32_t>(std::pair(0, samples_count), batch_size,
-        [&scm_fs, &state_fs, &samples, &state, &analyzers](int32_t offset, int32_t size) -> bool
+    std::vector<uint32_t> samples(BATCH_SIZE);
+    std::vector<State> state(BATCH_SIZE);
+
+    // a level is silent while the sample magnitude doesn't exceed it, so levels below the previous sample magnitude are not silent
+    int silence_levels = silence_threshold + 1;
+    int silence_level = 0;
+    std::vector<int32_t> silence_start(silence_levels, -(int32_t)silence_samples_min);
+    silence_ranges.assign(silence_levels, std::vector<std::pair<int32_t, int32_t>>());
+
+    uint32_t sync_search = 0;
+
+    for(uint32_t offset = 0; offset < samples_count; offset += BATCH_SIZE)
+    {
+        uint32_t size = std::min(BATCH_SIZE, samples_count - offset);
+        read_entry(scm_fs, (uint8_t *)samples.data(), CD_SAMPLE_SIZE, offset, size, 0, 0);
+        read_entry(state_fs, (uint8_t *)state.data(), sizeof(State), offset, size, 0, (uint8_t)State::ERROR_SKIP);
+
+        for(uint32_t i = 0; i < size; ++i)
         {
-            read_entry(scm_fs, (uint8_t *)samples.data(), CD_SAMPLE_SIZE, offset, size, 0, 0);
-            read_entry(state_fs, (uint8_t *)state.data(), 1, offset, size, 0, (uint8_t)State::ERROR_SKIP);
+            uint32_t position = offset + i;
 
-            for(auto const &a : analyzers)
-                a->process(samples.data(), state.data(), size, offset);
+            // only levels between the previous and the current sample magnitude change their state
+            auto sample = (int16_t *)&samples[i];
+            int magnitude = std::min(std::max(std::abs(sample[0]), std::abs(sample[1])), silence_levels);
+            for(; silence_level < magnitude; ++silence_level)
+                if(position - silence_start[silence_level] >= silence_samples_min)
+                    silence_ranges[silence_level].emplace_back(silence_start[silence_level], position);
+            for(; silence_level > magnitude; --silence_level)
+                silence_start[silence_level - 1] = position;
 
-            return false;
-        });
+            if(state[i] == State::ERROR_SKIP || state[i] == State::ERROR_C2)
+                sync_search = 0;
+            else if(sync_search < SYNC_SIZE_SAMPLES)
+                sync_search = samples[i] == ((uint32_t *)CD_DATA_SYNC)[sync_search] ? sync_search + 1 : 0;
+            else
+            {
+                MSF msf;
+                Scrambler::process((uint8_t *)&msf, (uint8_t *)&samples[i], sizeof(CD_DATA_SYNC), sizeof(msf));
+
+                SyncRecord record{ BCDMSF_to_LBA(msf), 1, sample_offset_a2r(position - SYNC_SIZE_SAMPLES) };
+
+                // a sector that continues the address flow of the last record extends it
+                bool extend = false;
+                if(!sync_records.empty())
+                {
+                    auto &b = sync_records.back();
+
+                    uint32_t offset_diff = record.sample_offset - b.sample_offset;
+                    int32_t range_diff = record.lba - b.lba;
+                    extend = range_diff * CD_DATA_SIZE_SAMPLES == offset_diff;
+                    if(extend)
+                        b.count = range_diff + 1;
+                }
+                if(!extend)
+                    sync_records.push_back(record);
+
+                sync_search = 0;
+            }
+        }
+    }
+
+    // every level ends with its trailing silence, leading and trailing silence are unbounded
+    int32_t base = LBA_START * CD_DATA_SIZE_SAMPLES;
+    for(int i = 0; i < silence_levels; ++i)
+    {
+        auto &ranges = silence_ranges[i];
+
+        ranges.emplace_back(i < silence_level ? samples_count : silence_start[i], 0);
+        for(auto &r : ranges)
+        {
+            r.first += base;
+            r.second += base;
+        }
+        ranges.front().first = std::numeric_limits<int32_t>::min();
+        ranges.back().second = std::numeric_limits<int32_t>::max();
+    }
 }
 
 
@@ -843,25 +938,24 @@ int32_t sample_offset_to_write_offset(int32_t scram_sample_offset, int32_t lba)
 }
 
 
-void disc_offset_normalize_records(std::vector<SyncAnalyzer::Record> &records, std::fstream &scm_fs, std::fstream &state_fs, const Options &options)
+// returns true if the write offsets of two records differ by less than the maximum offset shift
+bool disc_offset_records_in_flow(const SyncRecord &r1, const SyncRecord &r2)
 {
-    // correct lead-in lba
-    for(uint32_t i = 0; i < records.size(); ++i)
-    {
-        if(records[i].sample_offset <= 0 && (int32_t)(records[i].sample_offset + records[i].count * CD_DATA_SIZE_SAMPLES) > 0)
-        {
-            for(uint32_t j = i; j; --j)
-            {
-                auto &p = records[j - 1];
+    int32_t offset_diff = sample_offset_to_write_offset(r1.sample_offset, r1.lba) - sample_offset_to_write_offset(r2.sample_offset, r2.lba);
 
-                uint32_t count = scale_up(records[j].sample_offset - p.sample_offset, CD_DATA_SIZE_SAMPLES);
-                p.lba = records[j].lba - count;
-            }
+    return (uint32_t)std::abs(offset_diff) < OFFSET_SHIFT_MAX_SECTORS * CD_DATA_SIZE_SAMPLES;
+}
 
-            break;
-        }
-    }
 
+// sets the record LBA that brings its write offset nearest to the write offset of the reference record
+void disc_offset_derive_record_lba(SyncRecord &record, const SyncRecord &reference)
+{
+    record.lba = sample_to_lba(record.sample_offset + (int32_t)CD_DATA_SIZE_SAMPLES / 2, sample_offset_to_write_offset(reference.sample_offset, reference.lba));
+}
+
+
+void disc_offset_normalize_records(std::vector<SyncRecord> &records, std::fstream &scm_fs, std::fstream &state_fs, const Options &options)
+{
     // proactively erase false sync frames (if that ever happens)
     for(auto it = records.begin(); it != records.end();)
     {
@@ -870,6 +964,38 @@ void disc_offset_normalize_records(std::vector<SyncAnalyzer::Record> &records, s
         else
             ++it;
     }
+
+    if(records.empty())
+        return;
+
+    // program area address flow starts at the record nearest to its position and extends both ways over records that continue it
+    auto anchor = std::min_element(records.begin(), records.end(), [](const SyncRecord &r1, const SyncRecord &r2)
+        { return std::abs(sample_offset_to_write_offset(r1.sample_offset, r1.lba)) < std::abs(sample_offset_to_write_offset(r2.sample_offset, r2.lba)); });
+    uint32_t flow_start = anchor - records.begin();
+    uint32_t flow_end = flow_start + 1;
+    std::vector<bool> flow(records.size(), false);
+    flow[flow_start] = true;
+    for(uint32_t i = flow_start; i; --i)
+        if(disc_offset_records_in_flow(records[i - 1], records[flow_start]))
+        {
+            flow_start = i - 1;
+            flow[flow_start] = true;
+        }
+    for(uint32_t i = flow_end; i < records.size(); ++i)
+        if(disc_offset_records_in_flow(records[i], records[flow_end - 1]))
+        {
+            flow[i] = true;
+            flow_end = i + 1;
+        }
+
+    // a record outside the flow (lead-in) takes its LBA from the record that follows it
+    for(uint32_t i = flow_end - 1; i; --i)
+        if(!flow[i - 1])
+            disc_offset_derive_record_lba(records[i - 1], records[i]);
+
+    // nothing in the flow follows the trailing records, use the preceding one
+    for(uint32_t i = flow_end; i < records.size(); ++i)
+        disc_offset_derive_record_lba(records[i], records[i - 1]);
 
     // merge offset groups
     for(bool merge = true; merge;)
@@ -954,6 +1080,187 @@ void cue_process(std::string_view sheet_name, const TOC &toc, uint32_t cd_text_i
 }
 
 
+std::span<const FULL_TOC_Descriptor> full_toc_descriptors(const std::vector<uint8_t> &full_toc_buffer)
+{
+    if(full_toc_buffer.size() < sizeof(CMD_ParameterListHeader))
+        return std::span<const FULL_TOC_Descriptor>();
+
+    return std::span((const FULL_TOC_Descriptor *)(full_toc_buffer.data() + sizeof(CMD_ParameterListHeader)), (full_toc_buffer.size() - sizeof(CMD_ParameterListHeader)) / sizeof(FULL_TOC_Descriptor));
+}
+
+
+// bleem! for Dreamcast discs spell BLEEMDC across MSF, ZERO and PMSF of FULL TOC ADR 5 point B2
+bool bleem_detect(const std::vector<uint8_t> &full_toc_buffer)
+{
+    constexpr std::string_view MAGIC("BLEEMDC");
+
+    for(const auto &d : full_toc_descriptors(full_toc_buffer))
+        if(d.adr == 5 && !d.tno && d.point == 0xB2 && std::string_view((const char *)&d + offsetof(FULL_TOC_Descriptor, msf), MAGIC.size()) == MAGIC)
+            return true;
+
+    return false;
+}
+
+
+// the first lead-out Q of the range that sits at its own address, a misplaced image has none
+int32_t bleem_leadout(const std::vector<ChannelQ> &subq, int32_t lba_from, int32_t lba_to)
+{
+    for(int32_t lba = lba_from; lba < lba_to && lba - LBA_START < (int32_t)subq.size(); ++lba)
+    {
+        const auto &q = subq[lba - LBA_START];
+        if(q.isValid() && q.adr == 1 && q.mode1.tno == CD_LEADOUT_TRACK_NUMBER && BCDMSF_to_LBA(q.mode1.a_msf) == lba)
+            return lba - (BCDMSF_to_LBA(q.mode1.msf) - MSF_LBA_SHIFT);
+    }
+
+    throw_line("lead-out not found (session: 2)");
+}
+
+
+// the lead-ins declare fake track points and a session 2 lead-out far ahead of the real one, and the session 3 track reuses the session 2 track number
+TOC bleem_toc(const std::vector<uint8_t> &full_toc_buffer, const std::vector<ChannelQ> &subq)
+{
+    constexpr uint32_t SESSIONS_COUNT = 3;
+
+    TOC toc(full_toc_buffer, true);
+    if(toc.sessions.size() != SESSIONS_COUNT)
+        throw_line("unexpected bleem! session count (sessions: {})", toc.sessions.size());
+
+    uint32_t first_track = 0;
+    uint32_t last_track = 0;
+    for(const auto &d : full_toc_descriptors(full_toc_buffer))
+        if(d.session_number == 2 && d.adr == 1)
+        {
+            if(d.point == 0xA0)
+                first_track = d.p_msf[0];
+            else if(d.point == 0xA1)
+                last_track = d.p_msf[0];
+        }
+
+    uint32_t leadout_track = bcd_decode(CD_LEADOUT_TRACK_NUMBER);
+    auto &tracks = toc.sessions[1].tracks;
+    std::erase_if(tracks, [first_track, last_track, leadout_track](const auto &t) { return t.track_number != leadout_track && (t.track_number < first_track || t.track_number > last_track); });
+    if(tracks.size() < 2 || tracks.back().track_number != leadout_track)
+        throw_line("unexpected bleem! session 2 tracks (count: {})", tracks.size());
+
+    auto &session3_tracks = toc.sessions[2].tracks;
+    if(session3_tracks.size() != 2)
+        throw_line("unexpected bleem! session 3 tracks (count: {})", session3_tracks.size());
+    session3_tracks.front().track_number = last_track + 1;
+
+    // the search stops at session 3, which has a lead-out of its own
+    auto &leadout = tracks.back();
+    leadout.lba_start = bleem_leadout(subq, tracks.front().lba_start, session3_tracks.front().lba_start);
+    leadout.lba_end = leadout.lba_start;
+    leadout.indices.assign(1, leadout.lba_start);
+
+    return toc;
+}
+
+
+enum class BleemSector : uint8_t
+{
+    READABLE,
+    FILLER,
+    UNREADABLE
+};
+
+
+// shortcut: only zeroed and mode 2 form 1 sectors count as readable, extend when a bleem! disc carries other sector types
+BleemSector bleem_classify_sector(int32_t lba, std::fstream &scm_fs, std::fstream &state_fs, std::shared_ptr<const OffsetManager> offset_manager)
+{
+    constexpr uint8_t FILLER_BYTE = 0x59;
+
+    std::vector<State> state(CD_DATA_SIZE_SAMPLES);
+    read_entry(state_fs, (uint8_t *)state.data(), CD_DATA_SIZE_SAMPLES, lba - LBA_START, 1, -offset_manager->getOffset(lba), (uint8_t)State::ERROR_SKIP);
+    if(std::any_of(state.begin(), state.end(), [](State s) { return s == State::ERROR_SKIP || s == State::ERROR_C2; }))
+        return BleemSector::UNREADABLE;
+
+    std::vector<uint8_t> data(CD_DATA_SIZE);
+    read_entry(scm_fs, data.data(), CD_DATA_SIZE, lba - LBA_START, 1, -offset_manager->getOffset(lba) * CD_SAMPLE_SIZE, 0);
+    if(is_zeroed(data.data(), data.size()))
+        return BleemSector::READABLE;
+    if(std::all_of(data.begin(), data.end(), [](uint8_t b) { return b == FILLER_BYTE; }))
+        return BleemSector::FILLER;
+
+    Scrambler::process(data.data(), data.data(), 0, data.size());
+    const auto &sector = *(const Sector *)data.data();
+    bool valid = !memcmp(sector.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC)) && sector.header.mode == 2 && !(sector.mode2.xa.sub_header.submode & (uint8_t)CDXAMode::FORM2)
+              && EDC().update((const uint8_t *)&sector.mode2.xa.sub_header, offsetof(Sector, mode2.xa.form1.edc) - offsetof(Sector, mode2.xa.sub_header)).final() == sector.mode2.xa.form1.edc;
+
+    return valid ? BleemSector::READABLE : BleemSector::UNREADABLE;
+}
+
+
+// every unreadable hole of a bleem! disc is followed by a filler run that starts FILLER_DISTANCE sectors after the hole start, and a read
+// resumes at a different sector after a hole every time, so everything from a hole start to its filler is void along with the filler runs
+std::vector<bool> bleem_void_sectors(const std::vector<BleemSector> &sectors)
+{
+    constexpr int32_t FILLER_DISTANCE = 167;
+
+    int32_t count = sectors.size();
+
+    std::vector<bool> void_sectors(count);
+    for(int32_t i = 0; i < count; ++i)
+        void_sectors[i] = sectors[i] != BleemSector::READABLE;
+
+    for(int32_t i = 1; i < count; ++i)
+    {
+        if(sectors[i] == sectors[i - 1] || sectors[i] == BleemSector::READABLE)
+            continue;
+
+        // a run start is a hole start only where the sector count leading to it is not disturbed by an earlier hole
+        int32_t hole_start = count;
+        if(sectors[i] == BleemSector::FILLER)
+        {
+            if(sectors[i - 1] == BleemSector::READABLE)
+                hole_start = i - FILLER_DISTANCE;
+        }
+        else
+        {
+            int32_t before = i - 1;
+            while(before && sectors[before] == BleemSector::FILLER)
+                --before;
+            if(sectors[before] == BleemSector::READABLE)
+                hole_start = i;
+        }
+
+        for(int32_t j = std::max(hole_start, 0); j < std::min(hole_start + FILLER_DISTANCE, count); ++j)
+            void_sectors[j] = true;
+    }
+
+    return void_sectors;
+}
+
+
+void bleem_protect_track(std::vector<Range<int32_t>> &protection, const TOC::Session::Track &t, std::fstream &scm_fs, std::fstream &state_fs, std::shared_ptr<const OffsetManager> offset_manager)
+{
+    std::vector<BleemSector> sectors;
+    for(int32_t lba = t.lba_start; lba < t.lba_end; ++lba)
+        sectors.push_back(bleem_classify_sector(lba, scm_fs, state_fs, offset_manager));
+
+    auto void_sectors = bleem_void_sectors(sectors);
+
+    LOG("bleem! void ranges: ");
+    int32_t count = void_sectors.size();
+    for(int32_t i = 0; i < count;)
+    {
+        int32_t end = i + 1;
+        if(void_sectors[i])
+        {
+            while(end < count && void_sectors[end])
+                ++end;
+
+            int32_t lba = t.lba_start + i;
+            int32_t lba_last = t.lba_start + end - 1;
+            insert_range(protection, { lba_to_sample(lba, offset_manager->getOffset(lba)), lba_to_sample(lba_last + 1, offset_manager->getOffset(lba_last)) });
+            LOG("  LBA: [{:6} .. {:6}), count: {:6}", lba, lba_last + 1, end - i);
+        }
+        i = end;
+    }
+    LOG("");
+}
+
+
 export void redumper_split_cd(Context &ctx, Options &options)
 {
     auto image_prefix = (std::filesystem::path(options.image_path) / options.image_name).string();
@@ -984,9 +1291,18 @@ export void redumper_split_cd(Context &ctx, Options &options)
 
     auto toc = toc_choose(toc_buffer, full_toc_buffer);
 
-    // detect dreamcast dump
+    // a bleem! disc declares a fake TOC, the real one needs the subchannel loaded below
+    bool bleem = bleem_detect(full_toc_buffer);
+    if(bleem)
+    {
+        LOG("bleem! disc detected");
+        LOG("");
+    }
+
+    // detect dreamcast dump, dreamcast: HD area TOC reconstructed from IP.BIN, gdrom: GD-ROM layout for CUE output
     bool dreamcast = false;
-    if(auto &t = toc.sessions.front().tracks.front(); toc.sessions.size() == 1 && t.control & (uint8_t)ChannelQ::Control::DATA)
+    bool gdrom = false;
+    if(auto &t = toc.sessions.front().tracks.front(); t.control & (uint8_t)ChannelQ::Control::DATA)
     {
         int32_t track1_end = toc.sessions.front().tracks[1].lba_start;
 
@@ -997,16 +1313,26 @@ export void redumper_split_cd(Context &ctx, Options &options)
 
             if(auto system_area = iso9660::Browser::readSystemArea(form1_reader.get()); dreamcast::detect(system_area))
             {
-                if(auto hd_write_offset = track_offset_by_sync(dreamcast::IP_BIN_LBA, dreamcast::IP_BIN_LBA + iso9660::SYSTEM_AREA_SIZE, state_fs, scm_fs); hd_write_offset)
+                if(toc.sessions.size() == 1)
                 {
-                    std::vector<uint8_t> sector(CD_DATA_SIZE);
-                    read_entry(scm_fs, sector.data(), CD_DATA_SIZE, dreamcast::IP_BIN_LBA - LBA_START, 1, -*hd_write_offset * CD_SAMPLE_SIZE, 0);
-                    Scrambler scrambler;
-                    scrambler.process(sector.data(), sector.data(), 0, sector.size());
+                    if(auto hd_write_offset = track_offset_by_sync(dreamcast::IP_BIN_LBA, dreamcast::IP_BIN_LBA + iso9660::SYSTEM_AREA_SIZE, state_fs, scm_fs); hd_write_offset)
+                    {
+                        std::vector<uint8_t> sector(CD_DATA_SIZE);
+                        read_entry(scm_fs, sector.data(), CD_DATA_SIZE, dreamcast::IP_BIN_LBA - LBA_START, 1, -*hd_write_offset * CD_SAMPLE_SIZE, 0);
+                        Scrambler scrambler;
+                        scrambler.process(sector.data(), sector.data(), 0, sector.size());
 
-                    dreamcast::update_toc(toc, sector);
-                    dreamcast = true;
+                        dreamcast::update_toc(toc, sector);
+                        dreamcast = true;
+                        gdrom = true;
+                    }
+                }
+                // HD area session reported in TOC by the drive
+                else if(auto &hd_track = toc.sessions.back().tracks.front(); toc.sessions.size() == 2 && !hd_track.indices.empty() && hd_track.indices.front() == dreamcast::IP_BIN_LBA)
+                    gdrom = true;
 
+                if(gdrom)
+                {
                     LOG("dreamcast: GD-ROM dump detected");
                     LOG("");
                 }
@@ -1023,6 +1349,10 @@ export void redumper_split_cd(Context &ctx, Options &options)
         std::vector<ChannelP> subp_raw;
         subcode_load_subpq(subp_raw, subq, sub_path);
 
+        // before the correction, which extends the lead-out Q back over the unreadable gap in front of it
+        if(bleem)
+            toc = bleem_toc(full_toc_buffer, subq);
+
         LOG_F("correcting P... ");
         subp = subcode_correct_subp(subp_raw.data(), subcode_sectors_count);
         LOG("done");
@@ -1033,6 +1363,8 @@ export void redumper_split_cd(Context &ctx, Options &options)
         LOG("done");
         LOG("");
     }
+    else if(bleem)
+        throw_line("subchannel data is not available (bleem! disc)");
 
     if(subq.empty())
     {
@@ -1078,26 +1410,20 @@ export void redumper_split_cd(Context &ctx, Options &options)
             LOG("warning: failed to parse CD-TEXT data");
     }
 
-    std::list<std::shared_ptr<Analyzer>> analyzers;
-
     auto index0_ranges = audio_get_toc_index0_ranges(toc);
 
     uint32_t samples_min = std::numeric_limits<uint32_t>::max();
     std::for_each(index0_ranges.begin(), index0_ranges.end(), [&samples_min](const std::pair<int32_t, int32_t> &r) { samples_min = std::min(samples_min, (uint32_t)(r.second - r.first)); });
-    auto silence_analyzer = std::make_shared<SilenceAnalyzer>(options.audio_silence_threshold, samples_min);
-    analyzers.emplace_back(silence_analyzer);
 
-    auto sync_analyzer = std::make_shared<SyncAnalyzer>();
-    analyzers.emplace_back(sync_analyzer);
+    std::vector<std::vector<std::pair<int32_t, int32_t>>> silence_ranges;
+    std::vector<SyncRecord> sync_records;
 
     LOG_F("analyzing... ");
     auto analysis_time_start = std::chrono::high_resolution_clock::now();
-    analyze_scram_samples(scm_fs, state_fs, std::filesystem::file_size(scm_path), CD_DATA_SIZE_SAMPLES, analyzers);
+    analyze_scram_samples(silence_ranges, sync_records, scm_fs, state_fs, std::filesystem::file_size(scm_path) / CD_SAMPLE_SIZE, options.audio_silence_threshold, samples_min);
     auto analysis_time_stop = std::chrono::high_resolution_clock::now();
     LOG("done (time: {}s)", std::chrono::duration_cast<std::chrono::seconds>(analysis_time_stop - analysis_time_start).count());
     LOG("");
-
-    auto silence_ranges = silence_analyzer->ranges();
 
     std::pair<int32_t, int32_t> nonzero_toc_range(toc.sessions.front().tracks.front().lba_start * CD_DATA_SIZE_SAMPLES, toc.sessions.back().tracks.back().lba_start * CD_DATA_SIZE_SAMPLES);
     auto nonzero_data_range = std::pair(silence_ranges.front().front().second, silence_ranges.front().back().first);
@@ -1107,8 +1433,6 @@ export void redumper_split_cd(Context &ctx, Options &options)
     // data track
     if(offsets.empty())
     {
-        auto sync_records = sync_analyzer->getRecords();
-
         bool data_track = false;
         for(auto const &o : sync_records)
             if(o.count >= CD_PREGAP_SIZE)
@@ -1288,7 +1612,8 @@ export void redumper_split_cd(Context &ctx, Options &options)
     auto offset_manager = std::make_shared<const OffsetManager>(offsets);
 
     // FIXME: rework non-zero area detection
-    if(!options.correct_offset_shift && !dreamcast && offsets.size() > 1)
+    // a bleem! disc changes the write offset for session 3, so its shift is always corrected
+    if(!options.correct_offset_shift && !bleem && !gdrom && offsets.size() > 1)
     {
         LOG("warning: offset shift detected, to apply correction please use an option");
 
@@ -1362,6 +1687,9 @@ export void redumper_split_cd(Context &ctx, Options &options)
 
         int32_t leadin_start = i ? toc.sessions[i - 1].tracks.back().lba_end : sample_to_lba(nonzero_data_range.first, offset_manager->getOffset(sample_to_lba(nonzero_data_range.first, 0)));
         int32_t leadin_end = i ? t.indices.front() : 0;
+        // the bleem! loader reads the session 2 pre-gap, so it stays in the track
+        if(bleem && i == 1)
+            leadin_end = t.lba_start;
 
         // do this before new track insertion
         t.lba_start = leadin_end;
@@ -1375,7 +1703,7 @@ export void redumper_split_cd(Context &ctx, Options &options)
             auto t_00 = t;
 
             t_00.track_number = 0;
-            t_00.lba_start = leadin_start;
+            t_00.lba_start = leadin_end - nonzero_count;
             t_00.lba_end = leadin_end;
             t_00.indices.clear();
 
@@ -1425,13 +1753,17 @@ export void redumper_split_cd(Context &ctx, Options &options)
     std::vector<Range<int32_t>> protection;
     protection_to_ranges(protection, ctx.protection);
     protection_ranges_from_lba_ranges(protection, string_to_ranges<int32_t>(options.skip), 0);
+    if(bleem)
+        for(auto const &t : toc.sessions[1].tracks)
+            if(!optional_track(t.track_number))
+                bleem_protect_track(protection, t, scm_fs, state_fs, offset_manager);
 
     // determine data track modes
     fill_track_modes(ctx, toc, scm_fs, state_fs, offset_manager, options);
 
     // check tracks
     LOG("checking tracks");
-    if(check_tracks(ctx, toc, scm_fs, state_fs, offset_manager, protection, cdr, options) && !options.force_split)
+    if(check_tracks(ctx, toc, scm_fs, state_fs, offset_manager, protection, cdr, gdrom, options) && !options.force_split)
         throw_line("data errors detected, unable to continue");
     LOG("done");
     LOG("");
@@ -1454,10 +1786,10 @@ export void redumper_split_cd(Context &ctx, Options &options)
     if(toc.cd_text_lang.size() > 1)
     {
         for(uint32_t i = 0; i < toc.cd_text_lang.size(); ++i)
-            cue_process(i ? std::format("{}_{:02X}.cue", options.image_name, toc.cd_text_lang[i]) : std::format("{}.cue", options.image_name), toc, i, dreamcast, options);
+            cue_process(i ? std::format("{}_{:02X}.cue", options.image_name, toc.cd_text_lang[i]) : std::format("{}.cue", options.image_name), toc, i, gdrom, options);
     }
     else
-        cue_process(std::format("{}.cue", options.image_name), toc, 0, dreamcast, options);
+        cue_process(std::format("{}.cue", options.image_name), toc, 0, gdrom, options);
 }
 
 }

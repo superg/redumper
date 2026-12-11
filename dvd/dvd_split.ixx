@@ -6,6 +6,7 @@ module;
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include "throw_line.hh"
 
@@ -108,12 +109,18 @@ void generate_extra_xbox(Context &ctx, Options &options)
         auto security = read_vector(security_path);
         if(security.size() == FORM1_DATA_SIZE)
         {
-            xbox::clean_security_sector(security);
-            write_vector(ss_path, security);
+            if(xbox::clean_security_sector(security))
+            {
+                write_vector(ss_path, security);
 
-            ROMEntry ss_rom_entry(ss_path.filename().string());
-            ss_rom_entry.update(security.data(), FORM1_DATA_SIZE);
-            ctx.dat_extra.emplace_back(ss_rom_entry.xmlLine());
+                ROMEntry ss_rom_entry(ss_path.filename().string());
+                ss_rom_entry.update(security.data(), FORM1_DATA_SIZE);
+                ctx.dat_extra.emplace_back(ss_rom_entry.xmlLine());
+            }
+            else
+            {
+                LOG("warning: invalid SS");
+            }
         }
         else
         {
@@ -270,12 +277,20 @@ void bd_extract_iso(Context &ctx, std::filesystem::path sbram_path, Options &opt
         throw_line("seek failed");
 
     bool nintendo = false;
+    std::vector<std::pair<uint32_t, uint32_t>> layers;
     if(std::filesystem::exists(physical_path))
     {
         auto physical = read_vector(physical_path);
         strip_response_header(physical);
         if(std::all_of(physical.begin(), physical.end(), [](uint8_t b) { return b == 0x00; }))
             nintendo = true;
+        // raw descrambling needs the PSN of every layer; DI unit size as in read_physical_structures()
+        else if(physical.size() >= sizeof(READ_DISC_STRUCTURE_DiscInformationUnit))
+        {
+            auto &unit = (READ_DISC_STRUCTURE_DiscInformationUnit &)physical[0];
+            std::string disc_type_identifier((char *)unit.body_common.disc_type_identifier, sizeof(unit.body_common.disc_type_identifier));
+            layers = bd::get_layers(physical, disc_type_identifier != "BDR" && disc_type_identifier != "BDW");
+        }
     }
 
     uint32_t sectors_count = sbram_size / sizeof(bd::DataFrame) + bd::LBA_START;
@@ -293,8 +308,9 @@ void bd_extract_iso(Context &ctx, std::filesystem::path sbram_path, Options &opt
 
         std::span<uint8_t> data(df.main_data, FORM1_DATA_SIZE);
 
-        bool valid = df.valid(lba, nintendo);
-        df.descramble(lba, nintendo);
+        uint32_t psn = bd::LBA_to_PSN(lba, layers);
+        bool valid = df.valid(psn, nintendo);
+        df.descramble(psn, nintendo);
 
         if(!valid)
         {

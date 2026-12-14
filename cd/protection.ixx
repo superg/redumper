@@ -192,6 +192,73 @@ std::string detect_safedisc(Context &ctx, const TOC &toc, std::fstream &fs_scram
 }
 
 
+std::string detect_discguard(Context &ctx, const TOC &toc, const std::vector<ChannelQ> &subq, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
+{
+    const int32_t DISCGUARD_LBA_START = 299;
+    const int32_t DISCGUARD_LBA_END = 1498;
+
+    std::string protection;
+
+    // single session with at least one track
+    if(toc.sessions.size() != 1 || toc.sessions.front().tracks.size() < 2)
+        return protection;
+
+    // first track is data
+    if(!(toc.sessions.front().tracks[0].control & (uint8_t)ChannelQ::Control::DATA))
+        return protection;
+
+    int32_t track1_start = toc.sessions.front().tracks[0].lba_start;
+    int32_t track1_end = std::min(toc.sessions.front().tracks[1].lba_start, (int32_t)sectors_count + LBA_START);
+
+    // subchannel covers the track and the Q MSF range below
+    if((int32_t)subq.size() + LBA_START < std::max(track1_end, 751))
+        return protection;
+
+    // INDEX 01 00:00:00
+    // INDEX 02 00:06:00
+    for(int32_t lba = track1_start; lba < track1_end; ++lba)
+    {
+        auto &Q = subq[lba - LBA_START];
+        if(Q.adr == 1 && bcd_decode(Q.mode1.tno) == toc.sessions.front().tracks[0].track_number && bcd_decode(Q.mode1.point_index) != (lba < track1_start + 6 * MSF_LIMIT.f ? 1 : 2))
+            return protection;
+    }
+
+    // Q MSF seconds are set to 29 in LBA 675-750
+    uint32_t msf_matches = 0;
+    for(int32_t lba = 675; lba <= 750; ++lba)
+    {
+        auto &Q = subq[lba - LBA_START];
+        if(Q.adr == 1 && Q.mode1.msf.s == 0x29)
+            ++msf_matches;
+    }
+    if(msf_matches * 2 < 750 - 675 + 1)
+        return protection;
+
+    auto write_offset = track_offset_by_sync(track1_start, track1_end, fs_state, fs_scram);
+    if(!write_offset)
+        return protection;
+
+    uint32_t c2_sectors = 0;
+
+    for(int32_t lba = DISCGUARD_LBA_START; lba < DISCGUARD_LBA_END; ++lba)
+    {
+        std::vector<State> state(CD_DATA_SIZE_SAMPLES);
+        read_entry(fs_state, (uint8_t *)state.data(), CD_DATA_SIZE_SAMPLES, lba - LBA_START, 1, -*write_offset, (uint8_t)State::ERROR_SKIP);
+
+        if(std::any_of(state.begin(), state.end(), [](State s) { return s == State::ERROR_C2; }))
+            ++c2_sectors;
+    }
+
+    protection = std::format("DiscGuard, C2: {}", c2_sectors);
+
+    // weak sectors are mastered with the same content on every disc, whole range is protected
+    ctx.protection.emplace_back(lba_to_sample(DISCGUARD_LBA_START, *write_offset), lba_to_sample(DISCGUARD_LBA_END, *write_offset));
+    ctx.discguard = std::pair(DISCGUARD_LBA_START, DISCGUARD_LBA_END);
+
+    return protection;
+}
+
+
 std::string detect_datel_faketoc(Context &ctx, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
 {
     std::string protection;
@@ -304,6 +371,15 @@ export int redumper_protection(Context &ctx, Options &options)
     if(!fs_state.is_open())
         throw_line("unable to open file ({})", image_prefix + ".state");
 
+    std::vector<ChannelQ> subq;
+    if(std::filesystem::exists(image_prefix + ".subcode"))
+    {
+        std::vector<ChannelP> subp;
+        subcode_load_subpq(subp, subq, image_prefix + ".subcode");
+        if(!subcode_correct_subq(subq.data(), subq.size()))
+            subq.clear();
+    }
+
     auto sectors_count = (uint32_t)(std::filesystem::file_size(image_prefix + ".state") / CD_DATA_SIZE_SAMPLES);
 
     std::vector<std::string> protections;
@@ -319,6 +395,10 @@ export int redumper_protection(Context &ctx, Options &options)
         auto safedisc = detect_safedisc(ctx, toc, fs_scram, fs_state, sectors_count, options);
         if(!safedisc.empty())
             protections.push_back(safedisc);
+
+        auto discguard = detect_discguard(ctx, toc, subq, fs_scram, fs_state, sectors_count, options);
+        if(!discguard.empty())
+            protections.push_back(discguard);
     }
     // Datel detected
     else

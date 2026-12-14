@@ -68,6 +68,7 @@ export struct Context
     std::optional<bool> dreamcast;
     std::vector<std::pair<int32_t, int32_t>> protection;
     std::optional<bool> protection_trim;
+    std::optional<std::pair<int32_t, int32_t>> discguard;
     RefineCache refine_cache;
     std::optional<bool> refine;
     std::vector<std::string> dat;

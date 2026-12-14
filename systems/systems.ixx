@@ -17,6 +17,7 @@ import systems.ps2;
 import systems.ps3;
 import systems.ps4;
 import systems.ps5;
+import systems.discguard;
 import systems.securom;
 import systems.sat;
 import systems.xbox;
@@ -41,6 +42,7 @@ public:
 
         systems.push_back([]() { return std::make_unique<SystemCDROM>(); });
         systems.push_back([]() { return std::make_unique<SystemSecuROM>(); });
+        systems.push_back([]() { return std::make_unique<SystemDiscGuard>(); });
         systems.push_back([]() { return std::make_unique<SystemHighSierra>(); });
         systems.push_back([]() { return std::make_unique<SystemISO>(); });
         systems.push_back([]() { return std::make_unique<SystemHFS>(); });

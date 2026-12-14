@@ -214,14 +214,16 @@ std::string detect_discguard(Context &ctx, const TOC &toc, const std::vector<Cha
     if((int32_t)subq.size() + LBA_START < std::max(track1_end, 751))
         return protection;
 
-    // INDEX 01 00:00:00
-    // INDEX 02 00:06:00
-    for(int32_t lba = track1_start; lba < track1_end; ++lba)
+    // subQ has index 02 from LBA 450-525
+    uint32_t index2_matches = 0;
+    for(int32_t lba = 450; lba <= 525; ++lba)
     {
         auto &Q = subq[lba - LBA_START];
-        if(Q.adr == 1 && bcd_decode(Q.mode1.tno) == toc.sessions.front().tracks[0].track_number && bcd_decode(Q.mode1.point_index) != (lba < track1_start + 6 * MSF_LIMIT.f ? 1 : 2))
-            return protection;
+        if(Q.adr == 1 && bcd_decode(Q.mode1.tno) == toc.sessions.front().tracks[0].track_number && bcd_decode(Q.mode1.point_index) == 2)
+            ++index2_matches;
     }
+    if(index2_matches * 2 < 525 - 450 + 1)
+        return protection;
 
     // Q MSF seconds are set to 29 in LBA 675-750
     uint32_t msf_matches = 0;

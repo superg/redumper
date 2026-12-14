@@ -1,6 +1,8 @@
 module;
+#include <cstdlib>
 #include <filesystem>
 #include <ostream>
+#include <string>
 #include <vector>
 #include "system.hh"
 
@@ -55,7 +57,7 @@ public:
         uint32_t index2_matches = 0;
         for(int32_t lba = 450; lba <= 525; ++lba)
         {
-            auto &Q = subq[lba - LBA_START];
+            auto &Q = subq_fixed[lba - LBA_START];
             if(Q.adr == 1 && bcd_decode(Q.mode1.tno) == 1 && bcd_decode(Q.mode1.point_index) == 2)
                 ++index2_matches;
         }
@@ -73,8 +75,19 @@ public:
         if(msf_matches * 2 < 750 - 675 + 1)
             return;
 
+        // get current track number
+        uint32_t track_number = 1;
+        std::string track_name = track_path.string();
+        if(auto pos = track_name.find(" (Track "); pos != std::string::npos)
+            track_number = std::strtoul(track_name.c_str() + pos + 8, nullptr, 10);
+
         for(int32_t lba = 675; lba <= 750; ++lba)
-            redump_print_subq(os, lba, subq[lba - LBA_START]);
+        {
+            // print subQ from current track only
+            auto &Q = subq_fixed[lba - LBA_START];
+            if(Q.adr == 1 && bcd_decode(Q.mode1.tno) == track_number)
+                redump_print_subq(os, lba, subq[lba - LBA_START]);
+        }
     }
 };
 

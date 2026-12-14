@@ -391,7 +391,7 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
                             memset(s.mode2.xa.form2.user_data, 0x00, sizeof(s.mode2.xa.form2.user_data));
                             scrambler.process(sector.data(), sector.data(), 0, sector.size());
                             memcpy(s.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC));
-                            s.mode2.xa.sub_header = {0x00, 0x00, 0x20, 0x00};
+                            s.mode2.xa.sub_header = { 0x00, 0x00, 0x20, 0x00 };
                             s.mode2.xa.sub_header_copy = s.mode2.xa.sub_header;
                             s.header.address = LBA_to_BCDMSF(lba);
                             s.header.mode = 2;

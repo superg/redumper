@@ -361,7 +361,10 @@ export struct TOC
                 if(mcn.empty())
                 {
                     for(uint32_t i = 0; i < sizeof(Q.mode23.mcn); ++i)
-                        mcn += std::format("{:02}", bcd_decode(Q.mode23.mcn[i]));
+                    {
+                        mcn += ISRC_TABLE[Q.mode23.mcn[i] >> 4];
+                        mcn += ISRC_TABLE[Q.mode23.mcn[i] & 0x0F];
+                    }
 
                     // remove trailing zero
                     mcn.pop_back();
@@ -386,7 +389,10 @@ export struct TOC
 
                         // 7 BCD 4-bit numbers
                         for(uint32_t i = 4; i < 8; ++i)
-                            tracks[track_index]->isrc += std::format("{:02}", bcd_decode(Q.mode23.isrc[i]));
+                        {
+                            tracks[track_index]->isrc += ISRC_TABLE[Q.mode23.isrc[i] >> 4];
+                            tracks[track_index]->isrc += ISRC_TABLE[Q.mode23.isrc[i] & 0x0F];
+                        }
                         tracks[track_index]->isrc.pop_back();
                     }
                 }

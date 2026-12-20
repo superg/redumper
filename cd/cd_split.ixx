@@ -1613,7 +1613,8 @@ export void redumper_split_cd(Context &ctx, Options &options)
 
     // FIXME: rework non-zero area detection
     // a bleem! disc changes the write offset for session 3, so its shift is always corrected
-    if(!options.correct_offset_shift && !bleem && !gdrom && offsets.size() > 1)
+    // a ring disc changes the write offset across the ring, so the rings option corrects the shift too
+    if(!options.correct_offset_shift && !options.rings && !bleem && !gdrom && offsets.size() > 1)
     {
         LOG("warning: offset shift detected, to apply correction please use an option");
 

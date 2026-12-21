@@ -289,7 +289,16 @@ void bd_extract_iso(Context &ctx, std::filesystem::path sbram_path, Options &opt
         {
             auto &unit = (READ_DISC_STRUCTURE_DiscInformationUnit &)physical[0];
             std::string disc_type_identifier((char *)unit.body_common.disc_type_identifier, sizeof(unit.body_common.disc_type_identifier));
-            layers = bd::get_layers(physical, disc_type_identifier != "BDR" && disc_type_identifier != "BDW");
+
+            // spare areas of a recordable disc shift the user data of every layer
+            std::vector<uint8_t> dds;
+            if(std::filesystem::path dds_path(image_prefix + ".dds"); std::filesystem::exists(dds_path))
+            {
+                dds = read_vector(dds_path);
+                strip_response_header(dds);
+            }
+
+            layers = bd::get_layers(physical, dds, disc_type_identifier != "BDR" && disc_type_identifier != "BDW");
         }
     }
 

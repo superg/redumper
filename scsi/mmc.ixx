@@ -510,6 +510,26 @@ export struct READ_DISC_STRUCTURE_DiscInformationBody1
 };
 
 
+// spare area sizes are in clusters
+export struct READ_DISC_STRUCTURE_DDS
+{
+    uint8_t identifier[2];
+    uint8_t format;
+    uint8_t reserved1;
+    uint32_t update_count;
+    uint8_t reserved2[8];
+    uint32_t drive_area_psn;
+    uint8_t reserved3[4];
+    uint32_t defect_list_psn;
+    uint8_t reserved4[4];
+    uint32_t lsn0_psn;
+    uint32_t last_lsn;
+    uint32_t isa0_size;
+    uint32_t osa_size;
+    uint32_t isa1_size;
+};
+
+
 export struct READ_DVD_STRUCTURE_CopyrightInformation
 {
     uint8_t copyright_protection_system_type;

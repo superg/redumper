@@ -199,17 +199,6 @@ uint32_t get_dvd_layer_length(const READ_DVD_STRUCTURE_LayerDescriptor &layer_de
 }
 
 
-std::vector<uint32_t> get_bluray_layer_lengths(const std::vector<uint8_t> &structure, bool rom)
-{
-    std::vector<uint32_t> layer_lengths;
-
-    for(auto const &[psn, length] : bd::get_layers(std::span(structure).subspan(sizeof(CMD_ParameterListHeader)), rom))
-        layer_lengths.push_back(length);
-
-    return layer_lengths;
-}
-
-
 void print_physical_structure(const READ_DVD_STRUCTURE_LayerDescriptor &layer_descriptor, uint32_t layer)
 {
     std::string types;
@@ -521,7 +510,8 @@ DumpConfig dump_get_config(DiscType disc_type, bool raw)
 }
 
 
-SPTD::Status read_dvd_sectors(SPTD &sptd, uint8_t *sectors, uint32_t sector_size, int32_t lba, uint32_t sectors_count, bool force_unit_access, DiscType disc_type, bool raw)
+SPTD::Status read_dvd_sectors(SPTD &sptd, uint8_t *sectors, uint32_t sector_size, int32_t lba, uint32_t sectors_count, bool force_unit_access, DiscType disc_type, bool raw,
+    const std::vector<std::pair<uint32_t, uint32_t>> &bd_layers)
 {
     SPTD::Status status;
 
@@ -551,8 +541,8 @@ SPTD::Status read_dvd_sectors(SPTD &sptd, uint8_t *sectors, uint32_t sector_size
             throw_line("invalid sector size for raw BD read (expected: {}, actual: {})", sizeof(bd::DataFrame), sector_size);
 
         std::vector<bd::OmniDriveDataFrame> data_frames(sectors_count);
-        status = cmd_read_omnidrive(sptd, (uint8_t *)data_frames.data(), sizeof(bd::OmniDriveDataFrame), lba, sectors_count, OmniDrive_DiscType::BD, false, force_unit_access, false,
-            OmniDrive_Subchannels::NONE, false);
+        status = cmd_read_omnidrive(sptd, (uint8_t *)data_frames.data(), sizeof(bd::OmniDriveDataFrame), bd::lba_to_omnidrive(lba, bd_layers), sectors_count, OmniDrive_DiscType::BD, false,
+            force_unit_access, false, OmniDrive_Subchannels::NONE, false);
 
         if(!status.status_code)
         {
@@ -856,16 +846,22 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
                         nintendo_key = 0;
                 }
 
-                // raw descrambling needs the PSN of every layer
-                bd_layers = bd::get_layers(std::span(physical_structures.front()).subspan(sizeof(CMD_ParameterListHeader)), rom);
+                // spare areas of a recordable disc shift the user data of every layer
+                std::vector<uint8_t> dds;
+                if(!rom && !cmd_read_disc_structure(*ctx.sptd, dds, 1, 0, 0, READ_DISC_STRUCTURE_Format::DDS, 0).status_code)
+                {
+                    if(dump)
+                        write_vector(std::format("{}.dds", image_prefix), dds);
+                    strip_response_header(dds);
+                }
+
+                // layer break, raw addressing and raw descrambling need the user data PSN of every layer
+                bd_layers = bd::get_layers(std::span(physical_structures.front()).subspan(sizeof(CMD_ParameterListHeader)), dds, rom);
 
                 // PIC layer lengths reflect data zone capacity, not recorded content; only BD-ROM is trustworthy here
                 if(rom)
-                {
-                    auto layer_lengths = get_bluray_layer_lengths(physical_structures.front(), rom);
-                    if(!layer_lengths.empty())
-                        sectors_count_physical = std::accumulate(layer_lengths.begin(), layer_lengths.end(), (uint32_t)0);
-                }
+                    for(auto const &[psn, length] : bd_layers)
+                        sectors_count_physical = sectors_count_physical.value_or(0) + length;
             }
             // DVD
             else
@@ -963,13 +959,11 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
                     // layer break
                     if(!physical_structures.empty())
                     {
-                        auto layer_lengths = get_bluray_layer_lengths(physical_structures.front(), rom);
-
                         uint32_t layer_break = 0;
-                        for(uint32_t i = 0; i + 1 < layer_lengths.size(); ++i)
+                        for(uint32_t i = 0; i + 1 < bd_layers.size(); ++i)
                         {
-                            layer_break += layer_lengths[i];
-                            LOG("layer break{}: {}", layer_lengths.size() > 2 ? std::format(" (layer: {})", i) : "", layer_break);
+                            layer_break += bd_layers[i].second;
+                            LOG("layer break{}: {}", bd_layers.size() > 2 ? std::format(" (layer: {})", i) : "", layer_break);
                         }
 
                         LOG("");
@@ -1249,7 +1243,7 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
                 if(!dump)
                     status_retries = std::format(", retry: {}", refine_counter + 1);
 
-                auto status = read_dvd_sectors(*ctx.sptd, sector_data.data(), cfg.sector_size, lba + lba_shift, sectors_to_read, !dump && refine_counter, ctx.disc_type, raw);
+                auto status = read_dvd_sectors(*ctx.sptd, sector_data.data(), cfg.sector_size, lba + lba_shift, sectors_to_read, !dump && refine_counter, ctx.disc_type, raw, bd_layers);
                 if(status.status_code)
                 {
                     std::fill(sector_state.begin(), sector_state.end(), State::ERROR_SKIP);

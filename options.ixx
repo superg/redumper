@@ -432,6 +432,7 @@ export struct Options
         LOG("\tdisc          \taggregate mode that does everything (default)");
         LOG("\tdump          \tdumps disc to primary dump files");
         LOG("\tspiral::dump  \tdumps the physical CD stream using SpiralDrive firmware");
+        LOG("\tspiral::tages \tscans a physical CD capture and dumps the secondary TAGES spiral when detected");
         LOG("\tspiral::wobble\tdumps the Q subchannel and wobble envelope of the physical CD stream using SpiralDrive firmware and demodulates the wobble data");
         LOG("\tspiral::dreamcast\tenables or disables GD-ROM HD session using SpiralDrive firmware");
         LOG("\tspiral::refine\tcreates or refines redumper output files from a physical CD capture");

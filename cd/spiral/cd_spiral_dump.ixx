@@ -14,8 +14,6 @@ module;
 #include <vector>
 #include "throw_line.hh"
 
-
-
 export module cd.spiral;
 
 import cd.cd;
@@ -182,6 +180,40 @@ bool spiral_end_reached(const Options &options, std::optional<int32_t> lba_end, 
 }
 
 
+export void check_spiral_drive(const Context &ctx, const Options &options)
+{
+    auto version = is_spiraldrive_firmware(ctx.drive_config);
+    if(!version)
+        throw_line("a drive running SpiralDrive firmware is required");
+    if(version < spiraldrive_minimum_version())
+        throw_line("SpiralDrive firmware {} or newer is required", spiraldrive_version_string(spiraldrive_minimum_version()));
+    if(options.spiraldrive_batch_size < 1 || options.spiraldrive_batch_size > (int32_t)(UINT32_MAX / CD_RAW_DATA_SIZE))
+        throw_line("invalid batch size (value: {})", options.spiraldrive_batch_size);
+}
+
+
+export SPTD::Status read_spiral_batch(SPTD &sptd, std::span<uint8_t> buffer, uint32_t frame_size, bool wobble, uint32_t &frames_count)
+{
+    uint32_t transferred = 0;
+    auto status = cmd_spiraldrive(sptd, buffer.data(), (uint32_t)buffer.size(), wobble ? SpiralDrive_Operation::Q_WOBBLE : SpiralDrive_Operation::READ, C4_TIMEOUT_MS,
+        (int32_t)(buffer.size() / frame_size), &transferred);
+    // a GOOD short transfer contains the frames captured before a stall or gap
+    if(!status.status_code && (!transferred || transferred > buffer.size() || transferred % frame_size))
+        status.status_code = SPTD::HOST_SHORT_TRANSFER;
+    frames_count = status.status_code ? 0 : transferred / frame_size;
+    return status;
+}
+
+
+export void write_spiral_data(std::vector<std::fstream> &files, const DriveConfig &drive, uint32_t index, std::span<const uint8_t> data, std::span<const uint8_t> c2, std::span<const uint8_t> sub)
+{
+    // compensate the drive read offset and C2 shift, where one C2 bit covers one data byte
+    write_entry_bit(files[0], data.data(), 1, (uint64_t)index * CD_DATA_SIZE, data.size(), drive.read_offset * CD_SAMPLE_SIZE * CHAR_BIT, false);
+    write_entry_bit(files[1], c2.data(), 1, (uint64_t)index * CD_C2_SIZE, c2.size(), drive.read_offset * CD_SAMPLE_SIZE + (int32_t)drive.c2_shift * CHAR_BIT, true);
+    write_entry_bit(files[2], sub.data(), 1, (uint64_t)index * CD_SUBCODE_SIZE, sub.size(), 0, false);
+}
+
+
 // a dump reads DATA/C2/SUB frames and a wobble capture reads SUBQ/WBL frames, both end by the same Q limits
 int capture_spiral(Context &ctx, Options &options, bool wobble)
 {
@@ -190,16 +222,7 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
     if(ctx.disc_type != DiscType::CD)
         return exit_code;
 
-    {
-        auto spiraldrive_version = is_spiraldrive_firmware(ctx.drive_config);
-        if(spiraldrive_version)
-        {
-            if(spiraldrive_version < spiraldrive_minimum_version())
-                throw_line("SpiralDrive firmware {} or newer is required", spiraldrive_version_string(spiraldrive_minimum_version()));
-        }
-        else
-            throw_line("a drive running SpiralDrive firmware is required");
-    }
+    check_spiral_drive(ctx, options);
 
     auto image_prefix = (std::filesystem::path(options.image_path) / options.image_name).generic_string();
     const std::vector<std::string> extensions = wobble ? std::vector<std::string>{ ".subq.raw", ".wbl.raw" } : std::vector<std::string>{ ".main.raw", ".c2.raw", ".sub.raw" };
@@ -222,9 +245,6 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
         files.back().exceptions(std::ios::badbit | std::ios::failbit);
     }
 
-    if(options.spiraldrive_batch_size < 1)
-        throw_line("invalid batch size (value: {})", options.spiraldrive_batch_size);
-
     uint32_t frame_size = wobble ? sizeof(ChannelQ) + C4_WBL_SIZE : CD_RAW_DATA_SIZE;
     std::vector<uint8_t> buffer((size_t)options.spiraldrive_batch_size * frame_size);
 
@@ -243,14 +263,8 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
     // checked before each command as well, so no batch is read when the previous one ended right at the limit
     while(!spiral_end_reached(options, lba_end, q_lba, lba_index) && !signal.interrupt())
     {
-        uint32_t transferred_size = 0;
-        auto status = cmd_spiraldrive(*ctx.sptd, buffer.data(), (uint32_t)buffer.size(), wobble ? SpiralDrive_Operation::Q_WOBBLE : SpiralDrive_Operation::READ, C4_TIMEOUT_MS,
-            options.spiraldrive_batch_size, &transferred_size);
-
-        // a short transfer holds the frames captured before a stall or a gap, which the firmware reports with the next command
-        uint32_t frames_count = transferred_size / frame_size;
-        if(!status.status_code && !frames_count)
-            status.status_code = SPTD::HOST_SHORT_TRANSFER;
+        uint32_t frames_count;
+        auto status = read_spiral_batch(*ctx.sptd, buffer, frame_size, wobble, frames_count);
         if(status.status_code)
         {
             frames_count = 1;
@@ -364,10 +378,7 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
             }
             else
             {
-                // compensate the drive read offset and C2 shift, where one C2 bit covers one data byte
-                write_entry_bit(files[0], sector_data.data(), sector_data.size(), lba_index, 1, ctx.drive_config.read_offset * CD_SAMPLE_SIZE * CHAR_BIT, false);
-                write_entry_bit(files[1], sector_c2.data(), sector_c2.size(), lba_index, 1, ctx.drive_config.read_offset * CD_SAMPLE_SIZE + (int32_t)ctx.drive_config.c2_shift * CHAR_BIT, true);
-                write_entry_bit(files[2], sector_sub.data(), sector_sub.size(), lba_index, 1, 0, false);
+                write_spiral_data(files, ctx.drive_config, lba_index, sector_data, sector_c2, sector_sub);
             }
 
             ++lba_index;

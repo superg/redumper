@@ -24,6 +24,7 @@ import cd.scrambler;
 import cd.split;
 import cd.spiral;
 import cd.spiral.dreamcast;
+import cd.spiral.tages;
 import cd.spiral_refine;
 import cd.subcode;
 import cd.toc;
@@ -133,6 +134,7 @@ const std::map<std::string, Command> COMMANDS{
     { "rings",                { true, true, true, false, false, redumper_rings }            },
     { "dump",                 { true, true, true, true, true, redumper_dump }               },
     { "spiral::dump",         { true, true, true, true, true, redumper_spiral_dump }        },
+    { "spiral::tages",        { true, true, true, true, false, redumper_spiral_tages }      },
     { "spiral::wobble",       { true, true, true, true, true, redumper_spiral_wobble }      },
     { "spiral::dreamcast",    { true, true, true, false, false, redumper_spiral_dreamcast } },
     { "spiral::refine",       { false, false, false, true, false, redumper_spiral_refine }  },

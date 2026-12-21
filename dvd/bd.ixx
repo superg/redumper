@@ -83,8 +83,7 @@ export std::vector<std::pair<uint32_t, uint32_t>> get_layers(std::span<const uin
         }
     }
 
-    // shortcut: spare area layout verified for one and two layers only, revisit for BDXL recordable
-    if(!rom && dds.size() >= sizeof(READ_DISC_STRUCTURE_DDS) && dds[0] == 'D' && dds[1] == 'S')
+    if(dds.size() >= sizeof(READ_DISC_STRUCTURE_DDS))
     {
         auto &d = (READ_DISC_STRUCTURE_DDS &)dds[0];
 

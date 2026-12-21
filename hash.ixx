@@ -3,6 +3,7 @@ module;
 #include <filesystem>
 #include <fstream>
 #include <list>
+#include <string>
 #include <vector>
 #include "throw_line.hh"
 
@@ -44,6 +45,39 @@ ROMEntry calculate_file_hash(const std::filesystem::path &f)
         });
 
     return rom_entry;
+}
+
+
+export void hash_cd_extras(Context &ctx, const std::string &image_prefix)
+{
+    // split already hashes the lead-in and lead-out tracks it writes
+    if(ctx.dat_extra.empty())
+    {
+        auto image_path = std::filesystem::path(image_prefix).parent_path();
+        if(image_path.empty())
+            image_path = ".";
+
+        auto cue_entries = cue_get_entries(image_prefix + ".cue");
+        auto track_prefix = std::filesystem::path(image_prefix).filename().string() + " (Track ";
+        std::list<std::filesystem::path> files;
+        for(auto const &entry : std::filesystem::directory_iterator(image_path))
+        {
+            auto filename = entry.path().filename().string();
+            if(!filename.starts_with(track_prefix) || !filename.ends_with(").bin"))
+                continue;
+
+            if(std::none_of(cue_entries.begin(), cue_entries.end(), [&](auto const &t) { return std::filesystem::path(t.filename) == filename; }))
+                files.push_back(entry.path());
+        }
+
+        files.sort();
+        for(auto const &f : files)
+            ctx.dat_extra.push_back(calculate_file_hash(f).xmlLine());
+    }
+
+    auto tages_path = image_prefix + ".tages.bin";
+    if(std::filesystem::exists(tages_path))
+        ctx.dat_extra.push_back(calculate_file_hash(tages_path).xmlLine());
 }
 
 
@@ -99,40 +133,18 @@ export int redumper_hash(Context &ctx, Options &options)
         }
     }
 
-    if(ctx.dat_extra.empty())
+    if(ctx.dat_extra.empty() && std::filesystem::exists(image_prefix + ".cue"))
+        hash_cd_extras(ctx, image_prefix);
+    // hash xbox extras
+    else if(ctx.dat_extra.empty() && std::filesystem::exists(image_prefix + ".iso"))
     {
         std::list<std::filesystem::path> files;
-
-        // hash CD extras
-        if(std::filesystem::exists(image_prefix + ".cue"))
-        {
-            auto image_path = std::filesystem::path(options.image_path);
-            if(image_path.empty())
-                image_path = ".";
-
-            auto cue_entries = cue_get_entries(image_prefix + ".cue");
-            auto track_prefix = std::filesystem::path(image_prefix).filename().string() + " (Track ";
-
-            for(auto const &entry : std::filesystem::directory_iterator(image_path))
-            {
-                auto filename = entry.path().filename().string();
-                if(!filename.starts_with(track_prefix) || !filename.ends_with(").bin"))
-                    continue;
-
-                if(std::none_of(cue_entries.begin(), cue_entries.end(), [&](auto const &t) { return std::filesystem::path(t.filename) == filename; }))
-                    files.push_back(entry.path());
-            }
-        }
-        // hash xbox extras
-        else if(std::filesystem::exists(image_prefix + ".iso"))
-        {
-            if(std::filesystem::exists(image_prefix + ".dmi"))
-                files.push_back(image_prefix + ".dmi");
-            if(std::filesystem::exists(image_prefix + ".pfi"))
-                files.push_back(image_prefix + ".pfi");
-            if(std::filesystem::exists(image_prefix + ".ss"))
-                files.push_back(image_prefix + ".ss");
-        }
+        if(std::filesystem::exists(image_prefix + ".dmi"))
+            files.push_back(image_prefix + ".dmi");
+        if(std::filesystem::exists(image_prefix + ".pfi"))
+            files.push_back(image_prefix + ".pfi");
+        if(std::filesystem::exists(image_prefix + ".ss"))
+            files.push_back(image_prefix + ".ss");
 
         files.sort();
         for(auto f : files)

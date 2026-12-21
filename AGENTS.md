@@ -47,7 +47,8 @@ The separate Ponytail section below preserves the complete [upstream AGENTS.md](
 - Every thrown exception is terminal and is handled only by the root try/catch in `main()`, which prints the error and exits. Never add try/catch below `main()`, since catching there implies recovery; implement recovery through return values or status checks, not exceptions.
 
 - Do not add or expand SpiralDrive tests at this stage unless explicitly requested.
-- Always explicitly set the drive to 4× speed before any optical-drive test or diagnostic.
+- Always explicitly set the drive to 4× speed before any test or diagnostic on CD media. Do not limit the speed for DVD and BD media.
+- Keep optical-drive tests gentle on the drive: use low repeat counts, never hammer failing sectors with many retries or long test loops, and stop a test when the drive struggles.
 - Always show progress during SpiralDrive dumping.
 - SpiralDrive positioning before a dump is one C4 REWIND, which moves the pickup to the earliest readable point in firmware. C4 SEEK and REWIND return no data. Abort on a REWIND error with its SCSI details instead of retrying.
 - Keep the SpiralDrive read buffer fixed at the configured batch size; do not resize it.

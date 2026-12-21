@@ -3,6 +3,7 @@ module;
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -41,13 +42,15 @@ import utils.signal;
 namespace gpsxre
 {
 
-// the MPO Anno 1701 test disc has 200 marked sectors, the last 40 sharing a suffix
+// the last 40 of the 200 marked sectors share a common suffix
 constexpr uint8_t TAGES_MARKER[] = { 0, 0, 2, 0 };
 constexpr int32_t MARKED_SECTORS = 200;
 constexpr int32_t SHARED_SECTORS = 40;
 constexpr int32_t SHARED_OFFSET = 632;
 // the marker follows the first alternate sector by 41 frames on this layout
 constexpr int32_t BEFORE_MARKER = 41;
+// a missed jump follows the main spiral indefinitely
+constexpr int32_t MAX_TAGES_FRAMES = 640;
 
 
 bool tages_sector(std::span<const uint8_t> data, Sector &sector)
@@ -139,7 +142,7 @@ void position_tages(SPTD &sptd, int32_t lba)
 
 bool enter_tages(SPTD &sptd, std::span<uint8_t> buffer, int32_t marker, SignalINT &signal)
 {
-    // measured on the PX-755A, relative to the first marked sector on spiral A
+    // measured jump window relative to the first marked sector on spiral A
     constexpr int32_t JUMP_WINDOW_START = -94;
     constexpr int32_t JUMP_WINDOW_END = -68;
     position_tages(sptd, std::max(0, marker - 3064));
@@ -226,11 +229,9 @@ bool confirm_tages(TagesCapture &capture, int32_t marker)
 
 bool capture_tages(SPTD &sptd, std::span<uint8_t> buffer, int32_t marker, SignalINT &signal, TagesCapture &capture)
 {
-    // a missed jump follows the main spiral indefinitely
-    constexpr int32_t MAX_FRAMES = 640;
     bool lost = false;
     bool damaged = false;
-    while(capture.count < MAX_FRAMES && !lost && !signal.interrupt())
+    while(capture.count < MAX_TAGES_FRAMES && !lost && !signal.interrupt())
     {
         uint32_t count;
         auto status = read_spiral_batch(sptd, buffer, CD_RAW_DATA_SIZE, false, count);
@@ -242,7 +243,7 @@ bool capture_tages(SPTD &sptd, std::span<uint8_t> buffer, int32_t marker, Signal
             LOG_R("stream discontinuity (SCSI: {})", SPTD::StatusMessage(status));
             lost = true;
         }
-        for(uint32_t i = 0; i < count && capture.count < MAX_FRAMES; ++i)
+        for(uint32_t i = 0; i < count && capture.count < MAX_TAGES_FRAMES; ++i)
         {
             auto frame = buffer.subspan(i * CD_RAW_DATA_SIZE, CD_RAW_DATA_SIZE);
             auto data = frame.first(CD_DATA_SIZE);
@@ -345,5 +346,150 @@ export int redumper_spiral_tages(Context &ctx, Options &options)
     if(signal.interrupt())
         signal.raiseDefault();
     throw_line("unable to acquire TAGES spiral B");
+}
+
+
+// spiral B is a continuous capture that starts in the program area
+int32_t tages_start(std::fstream &sub_file, int32_t frames)
+{
+    std::vector<uint8_t> sub(frames * CD_SUBCODE_SIZE);
+    read_entry(sub_file, sub.data(), CD_SUBCODE_SIZE, 0, frames, 0, 0);
+    std::optional<int32_t> start;
+    int32_t positions = 0;
+    for(int32_t i = 0; i < frames; ++i)
+    {
+        auto lba = tages_position(subcode_extract_q(sub.data() + i * CD_SUBCODE_SIZE));
+        if(!lba)
+            continue;
+        if(start && *lba != *start + i)
+            throw_line("discontinuous TAGES capture (LBA: {})", *lba);
+        start = *lba - i;
+        ++positions;
+    }
+    if(positions < 2)
+        throw_line("unable to determine TAGES capture position");
+    return *start;
+}
+
+
+void read_tages_sectors(std::fstream &main_file, std::fstream &c2_file, int32_t index, int32_t lba, std::span<std::optional<Sector>> sectors)
+{
+    // include the neighboring frames for sectors that straddle a Q boundary
+    std::vector<uint8_t> buffer((sectors.size() + 2) * CD_DATA_SIZE);
+    read_entry(main_file, buffer.data(), CD_DATA_SIZE, index, sectors.size() + 2, CD_DATA_SIZE, 0);
+    std::fill(sectors.begin(), sectors.end(), std::nullopt);
+    // the EDC precedes the parity bytes, so it can still pass on a truncated sector
+    main_file.seekg(0, std::ios::end);
+    int64_t available = (int64_t)main_file.tellg() - ((int64_t)index - 1) * CD_DATA_SIZE;
+    if(main_file.fail())
+        throw_line("seek failed");
+    std::span<const uint8_t> data(buffer.data(), std::clamp<int64_t>(available, 0, buffer.size()));
+    size_t pos = index ? 0 : CD_DATA_SIZE;
+    while(pos + CD_DATA_SIZE <= data.size())
+    {
+        auto sync = std::search(data.begin() + pos, data.end(), std::begin(CD_DATA_SYNC), std::end(CD_DATA_SYNC));
+        pos = sync - data.begin();
+        if(pos + CD_DATA_SIZE > data.size())
+            break;
+        Sector sector;
+        if(!tages_sector(data.subspan(pos), sector))
+        {
+            pos += sizeof(CD_DATA_SYNC);
+            continue;
+        }
+
+        int32_t i = BCDMSF_to_LBA(sector.header.address) - lba;
+        int32_t offset = (i + 1) * (int32_t)CD_DATA_SIZE - (int32_t)pos;
+        if(i >= 0 && i < (int32_t)sectors.size() && std::abs(offset) < (int32_t)CD_DATA_SIZE && offset % (int32_t)CD_SAMPLE_SIZE == 0)
+        {
+            // one C2 bit corresponds to one byte of the aligned sector
+            uint8_t c2[CD_C2_SIZE];
+            read_entry_bit(c2_file, c2, CD_C2_SIZE, index + i, 1, offset, true);
+            if(!c2_bits_count(c2))
+                sectors[i] = sector;
+        }
+        pos += CD_DATA_SIZE;
+    }
+}
+
+
+export int redumper_spiral_tages_extract(Context &, Options &options)
+{
+    auto prefix = (std::filesystem::path(options.image_path) / options.image_name).string();
+    auto tages = prefix + ".tages";
+    if(!std::filesystem::exists(tages + ".main.raw") && !std::filesystem::exists(tages + ".c2.raw") && !std::filesystem::exists(tages + ".sub.raw"))
+        return 0;
+
+    std::fstream tages_main(tages + ".main.raw", std::ios::in | std::ios::binary);
+    std::fstream tages_c2(tages + ".c2.raw", std::ios::in | std::ios::binary);
+    std::fstream tages_sub(tages + ".sub.raw", std::ios::in | std::ios::binary);
+    if(!tages_main || !tages_c2 || !tages_sub)
+        throw_line("unable to open capture files (capture: {})", tages);
+
+    auto frames = scale_up(std::filesystem::file_size(tages + ".sub.raw"), CD_SUBCODE_SIZE);
+    if(!frames || frames > MAX_TAGES_FRAMES)
+        throw_line("invalid TAGES capture length (sectors: {})", frames);
+    int32_t start = tages_start(tages_sub, (int32_t)frames);
+    int32_t end = start + (int32_t)frames;
+    std::vector<std::optional<Sector>> spiral_b(frames);
+    read_tages_sectors(tages_main, tages_c2, 0, start, spiral_b);
+
+    std::fstream main_file(prefix + ".main.raw", std::ios::in | std::ios::binary);
+    std::fstream c2_file(prefix + ".c2.raw", std::ios::in | std::ios::binary);
+    std::fstream sub_file(prefix + ".sub.raw", std::ios::in | std::ios::binary);
+    if(!main_file || !c2_file || !sub_file)
+        throw_line("unable to open capture files (capture: {})", prefix);
+
+    int32_t count = (int32_t)scale_up(std::filesystem::file_size(prefix + ".sub.raw"), CD_SUBCODE_SIZE);
+    std::vector<uint8_t> buffer(256 * CD_SUBCODE_SIZE);
+    auto segments = std::get<1>(analyze_spiral_subcode(sub_file, CD_SUBCODE_SIZE, count, buffer));
+    std::vector<std::optional<Sector>> spiral_a(frames);
+    for(size_t i = 0; i < segments.size(); ++i)
+    {
+        auto [index, lba] = segments[i];
+        int32_t next = i + 1 < segments.size() ? segments[i + 1].first : count;
+        int32_t first = std::max(start, lba);
+        int32_t last = std::min(end, lba + (next - index));
+        if(first < last)
+            read_tages_sectors(main_file, c2_file, index + (first - lba), first, std::span(spiral_a).subspan(first - start, last - first));
+    }
+
+    bool compared = false;
+    int32_t first = end;
+    int32_t last = start;
+    for(int32_t lba = start; lba < end; ++lba)
+    {
+        const auto &a = spiral_a[lba - start];
+        const auto &b = spiral_b[lba - start];
+        if(!a || !b)
+            continue;
+        compared = true;
+        if(std::memcmp(&*a, &*b, CD_DATA_SIZE))
+        {
+            first = std::min(first, lba);
+            last = lba;
+        }
+    }
+    if(!compared)
+        throw_line("no readable sectors common to both spirals");
+    if(first == end)
+    {
+        LOG("protection: none");
+        return 0;
+    }
+    for(int32_t lba = first; lba <= last; ++lba)
+        if(!spiral_b[lba - start])
+            throw_line("unreadable TAGES sector (LBA: {})", lba);
+
+    auto filename = tages + ".bin";
+    if(!options.overwrite && std::filesystem::exists(filename))
+        throw_line("file already exists (file: {})", filename);
+    std::ofstream output(filename, std::ios::binary);
+    output.exceptions(std::ios::badbit | std::ios::failbit);
+    for(int32_t lba = first; lba <= last; ++lba)
+        output.write((const char *)&*spiral_b[lba - start], CD_DATA_SIZE);
+    output.close();
+    LOG("protection: TAGES parallel spiral, sectors: {}, LBA: {}-{}", last - first + 1, first, last);
+    return 0;
 }
 }

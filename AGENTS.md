@@ -20,7 +20,7 @@ The separate Ponytail section below preserves the complete [upstream AGENTS.md](
 - Always write files with LF line endings, never CR/LF.
 - Use the repository's `.clang-format` as the source of truth for C/C++ formatting. Read it before editing and run `clang-format` on changed code where available.
 - Never disable `clang-format` with source directives unless the user explicitly requests it.
-- Leave three empty lines after an include block before the rest of the code.
+- Leave three empty lines after the include block. In files that use modules, leave one empty line between the includes and the module declaration, and three after the last module declaration or import.
 - Leave two empty lines between function implementations, including before any comments attached to the next function. This spacing does not apply to function declarations.
 - Start comments with lowercase text, use one sentence whenever possible, and omit the final period; preserve the casing of names, identifiers, and acronyms.
 - In CMake files, follow the same column limit where practical and use the available width instead of wrapping arguments onto many short lines.

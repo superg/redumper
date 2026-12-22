@@ -183,8 +183,26 @@ Write-offset detection combines several available signals, including the differe
 With a drive running SpiralDrive firmware, redumper can:
 
 - capture the PlayStation wobble, which carries the SCEx string (`spiral::wobble`)
+- capture the secondary spiral on supported TAGES CDs (`spiral::tages`)
+- extract the data that differs between the two spirals (`spiral::tages::extract`)
 - enable the Dreamcast GD-ROM HD session, so that the disc appears as a standard multisession disc (`spiral::dreamcast`, `--spiraldrive-dreamcast`)
 - dump a CD or a Dreamcast GD-ROM at the lowest possible level, as one raw stream that runs from the lead-in to the lead-out (`spiral::dump`), and build a regular redumper dump from it (`spiral::refine`)
+
+### TAGES secondary spiral
+
+Some TAGES CDs store additional data on a secondary spiral. After `spiral::dump`, leave the disc in the drive and run `spiral::tages` with the same image name.
+
+```
+redumper spiral::tages --image-name=my_dump
+```
+
+If redumper finds a secondary spiral, it saves the dump as `my_dump.tages.main.raw`, `my_dump.tages.c2.raw` and `my_dump.tages.sub.raw`.
+
+To save the data from the first differing sector through the last as `my_dump.tages.bin`, run
+
+```
+redumper spiral::tages::extract --image-name=my_dump
+```
 
 ### Raw stream dumping
 

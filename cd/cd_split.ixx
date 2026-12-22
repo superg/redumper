@@ -33,6 +33,7 @@ import cd.subcode;
 import cd.toc;
 import common;
 import filesystem.iso9660;
+import hash;
 import hash.sha1;
 import options;
 import range;
@@ -1791,6 +1792,9 @@ export void redumper_split_cd(Context &ctx, Options &options)
     }
     else
         cue_process(std::format("{}.cue", options.image_name), toc, 0, gdrom, options);
+
+    if(std::filesystem::exists(image_prefix + ".tages.bin"))
+        hash_cd_extras(ctx, image_prefix);
 }
 
 }

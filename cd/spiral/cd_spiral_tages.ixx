@@ -12,6 +12,7 @@ module;
 #include <span>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #include "throw_line.hh"
 
@@ -145,6 +146,8 @@ bool enter_tages(SPTD &sptd, std::span<uint8_t> buffer, int32_t marker, SignalIN
     // measured jump window relative to the first marked sector on spiral A
     constexpr int32_t JUMP_WINDOW_START = -94;
     constexpr int32_t JUMP_WINDOW_END = -68;
+    // only the last frame of a batch can trigger the jump
+    buffer = buffer.first(std::min<size_t>(buffer.size(), (JUMP_WINDOW_END - JUMP_WINDOW_START) * CD_RAW_DATA_SIZE));
     position_tages(sptd, std::max(0, marker - 3064));
     position_tages(sptd, std::max(0, marker - 364));
     std::optional<int32_t> previous;
@@ -372,7 +375,7 @@ int32_t tages_start(std::fstream &sub_file, int32_t frames)
 }
 
 
-void read_tages_sectors(std::fstream &main_file, std::fstream &c2_file, int32_t index, int32_t lba, std::span<std::optional<Sector>> sectors)
+std::pair<int32_t, int32_t> read_tages_sectors(std::fstream &main_file, std::fstream &c2_file, int32_t index, int32_t lba, std::span<std::optional<Sector>> sectors)
 {
     // include the neighboring frames for sectors that straddle a Q boundary
     std::vector<uint8_t> buffer((sectors.size() + 2) * CD_DATA_SIZE);
@@ -384,6 +387,7 @@ void read_tages_sectors(std::fstream &main_file, std::fstream &c2_file, int32_t 
     if(main_file.fail())
         throw_line("seek failed");
     std::span<const uint8_t> data(buffer.data(), std::clamp<int64_t>(available, 0, buffer.size()));
+    int32_t alignment = 0;
     size_t pos = index ? 0 : CD_DATA_SIZE;
     while(pos + CD_DATA_SIZE <= data.size())
     {
@@ -402,6 +406,7 @@ void read_tages_sectors(std::fstream &main_file, std::fstream &c2_file, int32_t 
         int32_t offset = (i + 1) * (int32_t)CD_DATA_SIZE - (int32_t)pos;
         if(i >= 0 && i < (int32_t)sectors.size() && std::abs(offset) < (int32_t)CD_DATA_SIZE && offset % (int32_t)CD_SAMPLE_SIZE == 0)
         {
+            alignment = offset;
             // one C2 bit corresponds to one byte of the aligned sector
             uint8_t c2[CD_C2_SIZE];
             read_entry_bit(c2_file, c2, CD_C2_SIZE, index + i, 1, offset, true);
@@ -410,6 +415,14 @@ void read_tages_sectors(std::fstream &main_file, std::fstream &c2_file, int32_t 
         }
         pos += CD_DATA_SIZE;
     }
+
+    // exclude only sectors that straddle the physical ends of the capture
+    int32_t first = lba + (index == 0 && alignment > 0);
+    int32_t end = lba + (int32_t)sectors.size();
+    int64_t missing = (int64_t)(sectors.size() + 1) * CD_DATA_SIZE - alignment - available;
+    if(missing > 0 && missing < CD_DATA_SIZE)
+        --end;
+    return { first, end };
 }
 
 
@@ -432,7 +445,7 @@ export int redumper_spiral_tages_extract(Context &, Options &options)
     int32_t start = tages_start(tages_sub, (int32_t)frames);
     int32_t end = start + (int32_t)frames;
     std::vector<std::optional<Sector>> spiral_b(frames);
-    read_tages_sectors(tages_main, tages_c2, 0, start, spiral_b);
+    auto [compare_start, compare_end] = read_tages_sectors(tages_main, tages_c2, 0, start, spiral_b);
 
     std::fstream main_file(prefix + ".main.raw", std::ios::in | std::ios::binary);
     std::fstream c2_file(prefix + ".c2.raw", std::ios::in | std::ios::binary);
@@ -454,36 +467,31 @@ export int redumper_spiral_tages_extract(Context &, Options &options)
             read_tages_sectors(main_file, c2_file, index + (first - lba), first, std::span(spiral_a).subspan(first - start, last - first));
     }
 
-    bool compared = false;
     int32_t first = end;
     int32_t last = start;
-    for(int32_t lba = start; lba < end; ++lba)
+    for(int32_t lba = compare_start; lba < compare_end; ++lba)
     {
         const auto &a = spiral_a[lba - start];
         const auto &b = spiral_b[lba - start];
         if(!a || !b)
-            continue;
-        compared = true;
+            throw_line("unable to compare spirals (LBA: {})", lba);
         if(std::memcmp(&*a, &*b, CD_DATA_SIZE))
         {
             first = std::min(first, lba);
             last = lba;
         }
     }
-    if(!compared)
-        throw_line("no readable sectors common to both spirals");
-    if(first == end)
-    {
-        LOG("protection: none");
-        return 0;
-    }
-    for(int32_t lba = first; lba <= last; ++lba)
-        if(!spiral_b[lba - start])
-            throw_line("unreadable TAGES sector (LBA: {})", lba);
-
     auto filename = tages + ".bin";
     if(!options.overwrite && std::filesystem::exists(filename))
         throw_line("file already exists (file: {})", filename);
+    if(first == end)
+    {
+        if(options.overwrite && std::filesystem::is_regular_file(filename))
+            std::filesystem::remove(filename);
+        LOG("protection: none");
+        return 0;
+    }
+
     std::ofstream output(filename, std::ios::binary);
     output.exceptions(std::ios::badbit | std::ios::failbit);
     for(int32_t lba = first; lba <= last; ++lba)

@@ -34,6 +34,7 @@ import cd.toc;
 import common;
 import filesystem.iso9660;
 import hash.sha1;
+import interval_set;
 import options;
 import range;
 import readers.image_scram_reader;
@@ -353,7 +354,7 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
             ROMEntry rom_entry(track_name);
 
             std::vector<std::pair<int32_t, int32_t>> descramble_errors;
-            std::vector<std::pair<int32_t, int32_t>> discguard_repairs;
+            IntervalSet<int32_t> discguard_repairs;
 
             auto lba_end = iso9660_trim_if_needed(ctx, t, scm_fs, offset_manager, options);
 
@@ -382,36 +383,34 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
                     if(data_track)
                     {
                         // generate DiscGuard sectors (different drives can return non-deterministic errors for weak sectors)
-                        if(ctx.discguard && lba >= ctx.discguard->first && lba < ctx.discguard->second)
+                        bool discguard_sector = ctx.discguard && lba >= ctx.discguard->first && lba < ctx.discguard->second;
+
+                        Sector &s = *(Sector *)sector.data();
+
+                        if(discguard_sector)
                         {
                             read_entry(scm_fs, sector.data(), CD_DATA_SIZE, lba - LBA_START, 1, -offset_manager->getOffset(lba) * CD_SAMPLE_SIZE, 0);
                             sector_read = sector;
 
-                            Sector &s = *(Sector *)sector.data();
                             memset(s.mode2.xa.form2.user_data, 0x00, sizeof(s.mode2.xa.form2.user_data));
                             scrambler.process(sector.data(), sector.data(), 0, sector.size());
-                            memcpy(s.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC));
-                            s.mode2.xa.sub_header = { 0x00, 0x00, 0x20, 0x00 };
-                            s.mode2.xa.sub_header_copy = s.mode2.xa.sub_header;
-                            s.header.address = LBA_to_BCDMSF(lba);
-                            s.header.mode = 2;
 
-                            scrambler.process(sector_read.data(), sector_read.data(), 0, sector_read.size());
-                            if(sector_read != sector)
-                            {
-                                if(discguard_repairs.empty() || discguard_repairs.back().second + 1 != lba)
-                                    discguard_repairs.emplace_back(lba, lba);
-                                else
-                                    discguard_repairs.back().second = lba;
-                            }
+                            s.mode2.xa.sub_header = { 0x00, 0x00, (uint8_t)CDXAMode::FORM2, 0x00 };
+                            s.mode2.xa.sub_header_copy = s.mode2.xa.sub_header;
                         }
                         else
-                        {
-                            Sector &s = *(Sector *)sector.data();
-                            memcpy(s.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC));
-                            s.header.address = LBA_to_BCDMSF(lba);
-                            s.header.mode = t.data_mode;
                             memset(s.mode2.user_data, optional_track(t.track_number) ? 0x00 : options.skip_fill, sizeof(s.mode2.user_data));
+
+                        memcpy(s.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC));
+                        s.header.address = LBA_to_BCDMSF(lba);
+                        s.header.mode = t.data_mode;
+
+                        // compare for printing repaired sectors
+                        if(discguard_sector)
+                        {
+                            scrambler.process(sector_read.data(), sector_read.data(), 0, sector_read.size());
+                            if(sector_read != sector)
+                                discguard_repairs.add(lba);
                         }
                     }
                     // audio
@@ -471,12 +470,12 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
                 //                LOG("debug: scram offset: {:08X}", debug_get_scram_offset(d.first, write_offset));
             }
 
-            for(auto const &d : discguard_repairs)
+            for(auto const &d : discguard_repairs.ranges())
             {
-                if(d.first == d.second)
+                if(d.second - d.first == 1)
                     LOG("DiscGuard sector repaired (LBA: {})", d.first);
                 else
-                    LOG("DiscGuard sectors repaired (LBA: [{} .. {}])", d.first, d.second);
+                    LOG("DiscGuard sectors repaired (LBA: [{} .. {}])", d.first, d.second - 1);
             }
 
             if(lilo)

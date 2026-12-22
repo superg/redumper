@@ -1,5 +1,6 @@
 module;
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -11,7 +12,9 @@ module;
 export module cd.protection;
 
 import cd.cd;
+import cd.cdrom;
 import cd.common;
+import cd.scrambler;
 import cd.subcode;
 import cd.toc;
 import common;
@@ -194,8 +197,8 @@ std::string detect_safedisc(Context &ctx, const TOC &toc, std::fstream &fs_scram
 
 std::string detect_discguard(Context &ctx, const TOC &toc, const std::vector<ChannelQ> &subq, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
 {
-    const int32_t DISCGUARD_LBA_START = 299;
-    const int32_t DISCGUARD_LBA_END = 1498;
+    const int32_t DISCGUARD_LBA_START = 300; // semi-weak sectors begin at 299
+    const int32_t DISCGUARD_LBA_END = 371;   // semi-weak sectors end at 1197 (inclusive)
 
     std::string protection;
 
@@ -238,6 +241,25 @@ std::string detect_discguard(Context &ctx, const TOC &toc, const std::vector<Cha
 
     auto write_offset = track_offset_by_sync(track1_start, track1_end, fs_state, fs_scram);
     if(!write_offset)
+        return protection;
+
+    // LBA 299 must be form 2 with zeroed user data before descrambling
+    const int32_t DISCGUARD_LBA_CHECK = 299;
+    std::vector<uint8_t> sector(CD_DATA_SIZE);
+    read_entry(fs_scram, sector.data(), CD_DATA_SIZE, DISCGUARD_LBA_CHECK - LBA_START, 1, -*write_offset * CD_SAMPLE_SIZE, 0);
+
+    Sector &s = *(Sector *)sector.data();
+    if(!is_zeroed(s.mode2.xa.form2.user_data, sizeof(s.mode2.xa.form2.user_data)))
+        return protection;
+
+    int32_t lba_check = DISCGUARD_LBA_CHECK;
+    Scrambler scrambler;
+    if(!scrambler.descramble(sector.data(), &lba_check))
+        return protection;
+
+    const uint8_t DISCGUARD_FORM2_SUBHEADER[] = { 0x00, 0x00, (uint8_t)CDXAMode::FORM2, 0x00 };
+    if(s.header.mode != 2 || memcmp(&s.mode2.xa.sub_header, DISCGUARD_FORM2_SUBHEADER, sizeof(DISCGUARD_FORM2_SUBHEADER)) != 0
+        || memcmp(&s.mode2.xa.sub_header_copy, DISCGUARD_FORM2_SUBHEADER, sizeof(DISCGUARD_FORM2_SUBHEADER)) != 0)
         return protection;
 
     uint32_t c2_sectors = 0;

@@ -21,7 +21,6 @@ export module cd.spiral.tages;
 import cd.cd;
 import cd.cdrom;
 import cd.common;
-import cd.edc;
 import cd.scrambler;
 import cd.spiral;
 import cd.spiral_refine;
@@ -59,7 +58,7 @@ bool tages_sector(std::span<const uint8_t> data, Sector &sector)
     if(data.size() < CD_DATA_SIZE || std::memcmp(data.data(), CD_DATA_SYNC, sizeof(CD_DATA_SYNC)))
         return false;
     Scrambler::process((uint8_t *)&sector, data.data(), 0, CD_DATA_SIZE);
-    return sector.header.mode == 1 && BCDMSF_valid(sector.header.address) && EDC().update((uint8_t *)&sector, offsetof(Sector, mode1.edc)).final() == sector.mode1.edc;
+    return sector.header.mode == 1 && BCDMSF_valid(sector.header.address);
 }
 
 
@@ -381,7 +380,7 @@ std::pair<int32_t, int32_t> read_tages_sectors(std::fstream &main_file, std::fst
     std::vector<uint8_t> buffer((sectors.size() + 2) * CD_DATA_SIZE);
     read_entry(main_file, buffer.data(), CD_DATA_SIZE, index, sectors.size() + 2, CD_DATA_SIZE, 0);
     std::fill(sectors.begin(), sectors.end(), std::nullopt);
-    // the EDC precedes the parity bytes, so it can still pass on a truncated sector
+    // exclude padding beyond the end of the main channel
     main_file.seekg(0, std::ios::end);
     int64_t available = (int64_t)main_file.tellg() - ((int64_t)index - 1) * CD_DATA_SIZE;
     if(main_file.fail())
@@ -422,6 +421,14 @@ std::pair<int32_t, int32_t> read_tages_sectors(std::fstream &main_file, std::fst
     int64_t missing = (int64_t)(sectors.size() + 1) * CD_DATA_SIZE - alignment - available;
     if(missing > 0 && missing < CD_DATA_SIZE)
         --end;
+
+    // offset compensation can leave the C2 stream shorter than the main channel
+    c2_file.seekg(0, std::ios::end);
+    int64_t c2_bits = (int64_t)c2_file.tellg() * CHAR_BIT;
+    if(c2_file.fail())
+        throw_line("seek failed");
+    int64_t c2_frames = (c2_bits + alignment) / CD_DATA_SIZE - index;
+    end = lba + (int32_t)std::min<int64_t>(end - lba, c2_frames);
     return { first, end };
 }
 
@@ -446,6 +453,8 @@ export int redumper_spiral_tages_extract(Context &, Options &options)
     int32_t end = start + (int32_t)frames;
     std::vector<std::optional<Sector>> spiral_b(frames);
     auto [compare_start, compare_end] = read_tages_sectors(tages_main, tages_c2, 0, start, spiral_b);
+    if(compare_start >= compare_end)
+        throw_line("no complete TAGES sectors to compare");
 
     std::fstream main_file(prefix + ".main.raw", std::ios::in | std::ios::binary);
     std::fstream c2_file(prefix + ".c2.raw", std::ios::in | std::ios::binary);

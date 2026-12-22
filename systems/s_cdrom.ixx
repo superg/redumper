@@ -62,11 +62,9 @@ public:
         uint32_t s = 0;
         for(; data_reader->read((uint8_t *)&sector, data_reader->sectorsBase() + s, 1) == 1; ++s)
         {
-            int32_t lba_positional = data_reader->sectorsBase() + s;
-
             if(memcmp(sector.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC)))
             {
-                ranges_append(invalid_sync, lba_positional);
+                ranges_append(invalid_sync, s);
                 continue;
             }
 
@@ -74,19 +72,19 @@ public:
             if(lba_base)
             {
                 if(lba - *lba_base != s)
-                    ranges_append(msf_errors, lba_positional);
+                    ranges_append(msf_errors, s);
             }
             else
                 // first valid sector might not be at the start of the track
                 lba_base = lba - (int32_t)s;
 
             if(std::all_of(sector.mode2.user_data, sector.mode2.user_data + sizeof(sector.mode2.user_data), [](uint8_t v) { return v == 0x55; }))
-                ranges_append(generated, lba_positional);
+                ranges_append(generated, s);
 
             if(sector.header.mode < modes.size())
                 ++modes[sector.header.mode];
             else
-                ranges_append(invalid_modes, lba_positional);
+                ranges_append(invalid_modes, s);
 
             if(sector.header.mode == 0)
             {
@@ -99,14 +97,14 @@ public:
                 Sector::ECC ecc(ECC().Generate((uint8_t *)&sector.header));
                 if(memcmp(ecc.p_parity, sector.mode1.ecc.p_parity, sizeof(ecc.p_parity)) || memcmp(ecc.q_parity, sector.mode1.ecc.q_parity, sizeof(ecc.q_parity)))
                 {
-                    ranges_append(ecc_errors, lba_positional);
+                    ranges_append(ecc_errors, s);
                     error_detected = true;
                 }
 
                 uint32_t edc = EDC().update((uint8_t *)&sector, offsetof(Sector, mode1.edc)).final();
                 if(edc != sector.mode1.edc)
                 {
-                    ranges_append(edc_errors, lba_positional);
+                    ranges_append(edc_errors, s);
                     error_detected = true;
                 }
 
@@ -120,7 +118,7 @@ public:
                 // subheader mismatch, just a warning
                 if(memcmp(&sector.mode2.xa.sub_header, &sector.mode2.xa.sub_header_copy, sizeof(sector.mode2.xa.sub_header)))
                 {
-                    ranges_append(subheader_mismatches, lba_positional);
+                    ranges_append(subheader_mismatches, s);
                     ++redump_errors;
                 }
 
@@ -136,7 +134,7 @@ public:
 
                         if(edc != sector.mode2.xa.form2.edc)
                         {
-                            ranges_append(edc_errors, lba_positional);
+                            ranges_append(edc_errors, s);
                             ++redump_errors;
                         }
 
@@ -154,7 +152,7 @@ public:
                     uint32_t edc = EDC().update((uint8_t *)&sector.mode2.xa.sub_header, offsetof(Sector, mode2.xa.form1.edc) - offsetof(Sector, mode2.xa.sub_header)).final();
                     if(edc != sector.mode2.xa.form1.edc)
                     {
-                        ranges_append(edc_errors, lba_positional);
+                        ranges_append(edc_errors, s);
                         error_detected = true;
                     }
 
@@ -171,11 +169,11 @@ public:
                         ecc = ECC().Generate((uint8_t *)&sector.header);
                         if(memcmp(ecc.p_parity, sector.mode2.xa.form1.ecc.p_parity, sizeof(ecc.p_parity)) || memcmp(ecc.q_parity, sector.mode2.xa.form1.ecc.q_parity, sizeof(ecc.q_parity)))
                         {
-                            ranges_append(ecc_errors, lba_positional);
+                            ranges_append(ecc_errors, s);
                         }
                         else
                         {
-                            ranges_append(ecc_nc_errors, lba_positional);
+                            ranges_append(ecc_nc_errors, s);
                         }
 
                         error_detected = true;
@@ -203,20 +201,22 @@ public:
             os << std::format("  mode2 (form 2) sectors: {}", mode2_form2) << std::endl;
             os << std::format("  mode2 (form 2) EDC: {}", mode2_form2_edc ? "yes" : "no") << std::endl;
         }
+        // ranges hold file sector indices, the first valid sector address turns them into LBA
+        int32_t lba_shift = lba_base.value_or(0);
         if(auto count = ranges_count(invalid_sync); count)
-            os << std::format("  invalid sync sectors: {} (LBA: {})", count, ranges_to_string(invalid_sync)) << std::endl;
+            os << std::format("  invalid sync sectors: {} (LBA: {})", count, ranges_to_string(invalid_sync, lba_shift)) << std::endl;
         if(auto count = ranges_count(invalid_modes); count)
-            os << std::format("  invalid mode sectors: {} (LBA: {})", count, ranges_to_string(invalid_modes)) << std::endl;
+            os << std::format("  invalid mode sectors: {} (LBA: {})", count, ranges_to_string(invalid_modes, lba_shift)) << std::endl;
         if(auto count = ranges_count(generated); count)
-            os << std::format("  generated sectors (0x55): {} (LBA: {})", count, ranges_to_string(generated)) << std::endl;
+            os << std::format("  generated sectors (0x55): {} (LBA: {})", count, ranges_to_string(generated, lba_shift)) << std::endl;
         if(auto count = ranges_count(msf_errors); count)
-            os << std::format("  MSF errors: {} (LBA: {})", count, ranges_to_string(msf_errors)) << std::endl;
+            os << std::format("  MSF errors: {} (LBA: {})", count, ranges_to_string(msf_errors, lba_shift)) << std::endl;
         if(auto count = ranges_count(ecc_nc_errors); count)
-            os << std::format("  ECC errors (non-compliant): {} (LBA: {})", count, ranges_to_string(ecc_nc_errors)) << std::endl;
+            os << std::format("  ECC errors (non-compliant): {} (LBA: {})", count, ranges_to_string(ecc_nc_errors, lba_shift)) << std::endl;
         if(auto count = ranges_count(ecc_errors); count)
-            os << std::format("  ECC errors: {} (LBA: {})", count, ranges_to_string(ecc_errors)) << std::endl;
+            os << std::format("  ECC errors: {} (LBA: {})", count, ranges_to_string(ecc_errors, lba_shift)) << std::endl;
         if(auto count = ranges_count(edc_errors); count)
-            os << std::format("  EDC errors: {} (LBA: {})", count, ranges_to_string(edc_errors)) << std::endl;
+            os << std::format("  EDC errors: {} (LBA: {})", count, ranges_to_string(edc_errors, lba_shift)) << std::endl;
         if(auto count = ranges_count(subheader_mismatches); count)
             os << std::format("  CD-XA subheader mismatches: {}", count) << std::endl;
         os << std::endl;
@@ -224,22 +224,22 @@ public:
     }
 
 private:
-    static void ranges_append(std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t lba)
+    static void ranges_append(std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t index)
     {
-        if(ranges.empty() || ranges.back().second + 1 != lba)
-            ranges.emplace_back(lba, lba);
+        if(ranges.empty() || ranges.back().second + 1 != index)
+            ranges.emplace_back(index, index);
         else
-            ranges.back().second = lba;
+            ranges.back().second = index;
     }
 
-    static std::string ranges_to_string(const std::vector<std::pair<int32_t, int32_t>> &ranges)
+    static std::string ranges_to_string(const std::vector<std::pair<int32_t, int32_t>> &ranges, int32_t shift)
     {
         std::string line;
 
         std::string delimiter;
         for(const auto &r : ranges)
         {
-            line += delimiter + (r.first == r.second ? std::format("{}", r.first) : std::format("{}-{}", r.first, r.second));
+            line += delimiter + (r.first == r.second ? std::format("{}", r.first + shift) : std::format("{}-{}", r.first + shift, r.second + shift));
 
             delimiter = ", ";
         }

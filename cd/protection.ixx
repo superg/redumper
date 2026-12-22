@@ -206,8 +206,9 @@ std::string detect_discguard(Context &ctx, const TOC &toc, const std::vector<Cha
     if(toc.sessions.size() != 1 || toc.sessions.front().tracks.size() < 2)
         return protection;
 
-    // first track is data
-    if(!(toc.sessions.front().tracks[0].control & (uint8_t)ChannelQ::Control::DATA))
+    // track 1 is mode 2 data
+    if(toc.sessions.front().tracks[0].track_number != 1 || toc.sessions.front().tracks[0].data_mode != 2
+        || !(toc.sessions.front().tracks[0].control & (uint8_t)ChannelQ::Control::DATA))
         return protection;
 
     int32_t track1_start = toc.sessions.front().tracks[0].lba_start;

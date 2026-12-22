@@ -191,7 +191,7 @@ struct TagesCapture
 
 
 // confirm the alternate path from the marker area, leaving the differing range to extraction
-bool confirm_tages(TagesCapture &capture, int32_t marker)
+bool confirm_tages(TagesCapture &capture, int32_t marker, uint32_t c2_shift)
 {
     std::span<const uint8_t> data(capture.data);
     auto sync = std::search(data.begin(), data.end(), std::begin(CD_DATA_SYNC), std::end(CD_DATA_SYNC));
@@ -207,6 +207,7 @@ bool confirm_tages(TagesCapture &capture, int32_t marker)
 
     int32_t last = first;
     int32_t alternate = 0;
+    uint8_t c2[CD_C2_SIZE] = { 0 };
     offset += CD_DATA_SIZE;
     for(int32_t lba = first + 1; lba < capture.start + capture.count && offset + CD_DATA_SIZE <= data.size(); ++lba, offset += CD_DATA_SIZE)
     {
@@ -218,7 +219,13 @@ bool confirm_tages(TagesCapture &capture, int32_t marker)
                 return false;
             ++alternate;
         }
-        last = lba;
+        // raw main and C2 share the drive read offset, so only the C2 shift remains
+        size_t c2_bit = offset + (size_t)c2_shift * CHAR_BIT;
+        if(c2_bit + CD_DATA_SIZE > capture.c2.size() * CHAR_BIT)
+            break;
+        bit_copy(c2, 0, capture.c2.data(), c2_bit, CD_DATA_SIZE);
+        if(!c2_bits_count(c2))
+            last = lba;
     }
 
     // Q can still be intact on the first damaged sector at the end of spiral B
@@ -279,7 +286,7 @@ bool capture_tages(SPTD &sptd, std::span<uint8_t> buffer, int32_t marker, Signal
         LOGC_RF("{} spiral B sector: {:6}, LBA: {:>6}", spinner_animation(), capture.count, capture.start + capture.count - 1);
     }
     LOGC_RF("");
-    return lost && !signal.interrupt() && capture.count && confirm_tages(capture, marker);
+    return lost && !signal.interrupt() && capture.count;
 }
 
 
@@ -309,6 +316,8 @@ export int redumper_spiral_tages(Context &ctx, Options &options)
     {
         TagesCapture capture;
         if(!enter_tages(*ctx.sptd, buffer, *marker, signal) || !capture_tages(*ctx.sptd, buffer, *marker, signal, capture))
+            continue;
+        if(!confirm_tages(capture, *marker, ctx.drive_config.c2_shift))
             continue;
 
         int32_t end = capture.start + capture.count;
@@ -411,8 +420,10 @@ std::pair<int32_t, int32_t> read_tages_sectors(std::fstream &main_file, std::fst
             read_entry_bit(c2_file, c2, CD_C2_SIZE, index + i, 1, offset, true);
             if(!c2_bits_count(c2))
                 sectors[i] = sector;
+            pos += CD_DATA_SIZE;
         }
-        pos += CD_DATA_SIZE;
+        else
+            pos += sizeof(CD_DATA_SYNC);
     }
 
     // exclude only sectors that straddle the physical ends of the capture

@@ -384,103 +384,94 @@ std::vector<std::vector<uint8_t>> read_physical_structures(SPTD &sptd, bool blur
 struct FilesystemContext
 {
     bool search = true;
-    bool udf = false;
-    std::vector<std::pair<uint32_t, uint32_t>> udf_vds;
-    std::optional<udf::ExtentDescriptor> udf_reserve_vds;
+    std::optional<uint32_t> iso_size;
+    udf::VolumeSize udf_size;
+    std::optional<uint32_t> udf_reported;
+    bool udf_failure_reported = false;
 };
 
 
-std::optional<std::pair<uint32_t, bool>> filesystem_search_size(FilesystemContext &ctx, std::fstream &fs_image, std::fstream &fs_state, std::span<uint8_t> data, uint32_t lba)
+// feeds one sector of user data, sectors have to come in ascending order, returns a sectors count the moment it becomes known or changes
+std::optional<std::pair<uint32_t, bool>> filesystem_search_size(FilesystemContext &ctx, std::span<const uint8_t> data, int32_t lba)
 {
     std::optional<std::pair<uint32_t, bool>> ss;
 
-    if(ctx.search)
-    {
-        if(lba >= iso9660::SYSTEM_AREA_SIZE)
-        {
-            auto const &descriptor = (iso9660::VolumeDescriptor &)data[0];
+    if(lba < 0)
+        return ss;
 
-            if(auto si = to_string_view(descriptor.standard_identifier); si == iso9660::DESCRIPTOR_ID_CD)
+    if(ctx.search && lba >= (int32_t)iso9660::SYSTEM_AREA_SIZE)
+    {
+        auto const &descriptor = (iso9660::VolumeDescriptor &)data[0];
+
+        if(auto si = to_string_view(descriptor.standard_identifier); si == iso9660::DESCRIPTOR_ID_CD)
+        {
+            if(descriptor.type == iso9660::VolumeDescriptorType::PRIMARY)
             {
-                if(descriptor.type == iso9660::VolumeDescriptorType::PRIMARY)
+                auto const &pvd = (iso9660::PrimaryVolumeDescriptor &)descriptor;
+                if(pvd.volume_space_size.lsb)
                 {
-                    auto const &pvd = (iso9660::PrimaryVolumeDescriptor &)descriptor;
-                    if(pvd.volume_space_size.lsb)
-                        ss = std::make_pair(pvd.volume_space_size.lsb, false);
+                    ctx.iso_size = pvd.volume_space_size.lsb;
+                    ss = std::make_pair(pvd.volume_space_size.lsb, false);
                 }
             }
-            else if(udf::DESCRIPTORS.find(si) != udf::DESCRIPTORS.end())
-            {
-                if(si == udf::DESCRIPTOR_ID_NSR2 || si == udf::DESCRIPTOR_ID_NSR3)
-                    ctx.udf = true;
-                else if(si == udf::DESCRIPTOR_ID_TEA)
-                    ctx.search = false;
-            }
-            else
+        }
+        else if(udf::DESCRIPTORS.find(si) != udf::DESCRIPTORS.end())
+        {
+            if(si == udf::DESCRIPTOR_ID_TEA)
                 ctx.search = false;
         }
+        else
+            ctx.search = false;
     }
 
-    // A valid primary AVDP is sufficient to detect UDF even when the volume
-    // recognition sequence is absent or not recognized.
-    if(lba == udf::AVDP_PRIMARY_LBA)
+    // the main volume descriptor sequence can come before the primary anchor, so descriptors are taken by their tag alone
+    auto const &tag = (udf::DescriptorTag &)data[0];
+    if(tag.tag_location == (uint32_t)lba && tag.tag_identifier == udf::TagIdentifier::ANCHOR_POINTER)
     {
-        if(auto const &avdp = (udf::AnchorVolumeDescriptorPointer &)data[0]; avdp.descriptor_tag.tag_identifier == udf::TagIdentifier::ANCHOR_POINTER && avdp.descriptor_tag.tag_location == lba)
+        if((uint32_t)lba == udf::AVDP_PRIMARY_LBA)
         {
-            ctx.udf = true;
-            // ordering is intentional
-            ctx.udf_vds.emplace_back(avdp.reserve_vds.location, scale_up(avdp.reserve_vds.length, FORM1_DATA_SIZE));
-            ctx.udf_vds.emplace_back(avdp.main_vds.location, scale_up(avdp.main_vds.length, FORM1_DATA_SIZE));
-            ctx.udf_reserve_vds = avdp.reserve_vds;
+            auto const &avdp = (udf::AnchorVolumeDescriptorPointer &)data[0];
+            ctx.udf_size.primary_anchor(avdp.reserve_vds.location, avdp.reserve_vds.length, FORM1_DATA_SIZE);
         }
+        else
+            ctx.udf_size.anchor(lba);
     }
-
-    if(ctx.udf)
+    else if(tag.tag_location == (uint32_t)lba && tag.tag_identifier == udf::TagIdentifier::PARTITION)
     {
-        if(!ctx.udf_vds.empty() && (uint64_t)ctx.udf_vds.back().first + ctx.udf_vds.back().second <= lba)
-        {
-            std::vector<uint8_t> sector_data_file(ctx.udf_vds.back().second * FORM1_DATA_SIZE);
-            std::vector<State> sector_state_file(ctx.udf_vds.back().second);
+        auto const &partition = (udf::PartitionDescriptor &)data[0];
 
-            // FIXME: this doesn't support raw dumps
-            read_entry(fs_image, sector_data_file.data(), FORM1_DATA_SIZE, ctx.udf_vds.back().first, ctx.udf_vds.back().second, 0, 0);
-            read_entry(fs_state, (uint8_t *)sector_state_file.data(), sizeof(State), ctx.udf_vds.back().first, ctx.udf_vds.back().second, 0, (uint8_t)State::ERROR_SKIP);
+        uint64_t partition_end = (uint64_t)partition.partition_starting_location + partition.partition_length;
+        if(partition_end <= std::numeric_limits<uint32_t>::max())
+            ctx.udf_size.partition((uint32_t)partition_end);
+    }
+    else
+        ctx.udf_size.sector(lba);
 
-            if(std::all_of(sector_state_file.begin(), sector_state_file.end(), [](State s) { return s == State::SUCCESS; }))
-            {
-                uint32_t sectors_count = 0;
-
-                for(uint32_t i = 0; i < ctx.udf_vds.back().second; ++i)
-                {
-                    auto const &tag = (udf::DescriptorTag &)sector_data_file[i * FORM1_DATA_SIZE];
-
-                    if(tag.tag_identifier == udf::TagIdentifier::PARTITION)
-                    {
-                        auto const &partition = (udf::PartitionDescriptor &)sector_data_file[i * FORM1_DATA_SIZE];
-
-                        uint64_t partition_end = (uint64_t)partition.partition_starting_location + partition.partition_length;
-                        if(partition_end <= std::numeric_limits<uint32_t>::max())
-                            sectors_count = std::max(sectors_count, (uint32_t)partition_end);
-                    }
-                    else if(tag.tag_identifier == udf::TagIdentifier::TERMINATING)
-                        break;
-                }
-
-                ctx.udf_vds.clear();
-
-                auto reserve_vds = ctx.udf_reserve_vds.value_or(udf::ExtentDescriptor{});
-                if(auto volume_sectors_count = udf::get_volume_sectors_count(sectors_count, reserve_vds.location, reserve_vds.length, FORM1_DATA_SIZE); volume_sectors_count)
-                {
-                    ss = std::make_pair(*volume_sectors_count, true);
-                    ctx.udf = false;
-                }
-            }
-            else
-                ctx.udf_vds.pop_back();
-        }
+    // reported first with the anchor expected right after the metadata, and again if the trailing anchor found gives another count
+    auto udf_count = ctx.udf_size.count();
+    if(!udf_count)
+    {
+        if(auto end = ctx.udf_size.metadata_end(); end)
+            udf_count = *end + 1;
+    }
+    if(udf_count && udf_count != ctx.udf_reported)
+    {
+        ss = std::make_pair(*udf_count, true);
+        ctx.udf_reported = udf_count;
     }
 
     return ss;
+}
+
+
+// how far a dump trimmed to the filesystem has to read, the larger of the filesystems wins
+std::optional<uint32_t> filesystem_size_limit(const FilesystemContext &ctx)
+{
+    auto limit = ctx.udf_size.limit();
+    if(ctx.iso_size && (!limit || *limit < *ctx.iso_size))
+        limit = ctx.iso_size;
+
+    return limit;
 }
 
 
@@ -558,26 +549,27 @@ SPTD::Status read_dvd_sectors(SPTD &sptd, uint8_t *sectors, uint32_t sector_size
 }
 
 
-void refine_init(IntervalSet<int32_t> &intervals, dvd::Errors &errors, std::fstream &fs_state, std::fstream &fs_image, int32_t lba_start, int32_t lba_end, DumpConfig &cfg,
-    std::optional<uint8_t> &nintendo_key, const std::function<bool(std::span<const uint8_t>, int32_t, std::optional<uint8_t> &)> &edc_match)
+// with a filesystem context given, the walk ends at the filesystem size found on the way and lba_end is moved there
+void refine_init(IntervalSet<int32_t> &intervals, dvd::Errors &errors, std::fstream &fs_state, std::fstream &fs_image, int32_t lba_start, int32_t &lba_end, DumpConfig &cfg,
+    std::optional<uint8_t> &nintendo_key, const std::function<bool(std::span<const uint8_t>, int32_t, std::optional<uint8_t> &)> &edc_match, FilesystemContext *fs_ctx,
+    const std::function<std::vector<uint8_t>(std::span<const uint8_t>, int32_t, std::optional<uint8_t> &)> &extract_data)
 {
-    if(lba_start > lba_end)
-        return;
-
     std::vector<State> state_buffer(CHUNK_1KB);
     std::vector<uint8_t> image_buffer(state_buffer.size() * cfg.sector_size);
 
-    uint32_t count = lba_end - lba_start;
-    for(uint32_t offset = 0; offset < count; offset += state_buffer.size())
+    int32_t lba_end_initial = lba_end;
+    uint32_t sectors_to_read = 0;
+    for(int32_t lba_base = lba_start; lba_base < lba_end; lba_base += sectors_to_read)
     {
-        int32_t lba_base = lba_start + offset;
-
-        uint32_t sectors_to_read = std::min((uint32_t)state_buffer.size(), count - offset);
+        sectors_to_read = std::min((uint32_t)state_buffer.size(), (uint32_t)(lba_end - lba_base));
         read_entry(fs_state, (uint8_t *)state_buffer.data(), sizeof(State), lba_base - cfg.lba_zero, sectors_to_read, 0, (uint8_t)State::ERROR_SKIP);
         read_entry(fs_image, image_buffer.data(), cfg.sector_size, lba_base - cfg.lba_zero, sectors_to_read, 0, 0);
 
-        for(uint32_t i = 0; i < sectors_to_read; ++i)
+        for(uint32_t i = 0; i < sectors_to_read && lba_base + (int32_t)i < lba_end; ++i)
         {
+            int32_t lba = lba_base + i;
+            std::span<uint8_t> sector(&image_buffer[i * cfg.sector_size], cfg.sector_size);
+
             bool error = false;
 
             if(state_buffer[i] == State::ERROR_SKIP)
@@ -585,14 +577,20 @@ void refine_init(IntervalSet<int32_t> &intervals, dvd::Errors &errors, std::fstr
                 error = true;
                 ++errors.scsi;
             }
-            else if(!edc_match(std::span<uint8_t>(&image_buffer[i * cfg.sector_size], cfg.sector_size), lba_base + i, nintendo_key))
+            else if(!edc_match(sector, lba, nintendo_key))
             {
                 error = true;
                 ++errors.edc;
             }
 
             if(error)
-                intervals.add(lba_base + i);
+                intervals.add(lba);
+            else if(fs_ctx != nullptr)
+            {
+                auto data = extract_data(sector, lba, nintendo_key);
+                filesystem_search_size(*fs_ctx, data, lba);
+                lba_end = filesystem_size_limit(*fs_ctx).value_or(lba_end_initial);
+            }
         }
     }
 }
@@ -1143,7 +1141,8 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
         rom_update = false;
     }
 
-    int32_t lba_end = sectors_count + cfg.overread_count;
+    int32_t lba_end_capacity = sectors_count + cfg.overread_count;
+    int32_t lba_end = lba_end_capacity;
     if(options.lba_end)
     {
         if(*options.lba_end < cfg.lba_zero)
@@ -1167,7 +1166,7 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
     else
     {
         LOG_F("analyzing dump... ");
-        refine_init(intervals, errors_initial, fs_state, fs_image, lba_start, lba_end, cfg, nintendo_key, edc_match);
+        refine_init(intervals, errors_initial, fs_state, fs_image, lba_start, lba_end, cfg, nintendo_key, edc_match, trim_to_filesystem_size && !options.lba_end ? &fs_ctx : nullptr, extract_data);
         LOG("done");
     }
     dvd::Errors errors = errors_initial;
@@ -1324,17 +1323,25 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
                         if(rom_update)
                             rom_entry.update(data.data(), data.size());
 
-                        if(auto ss = filesystem_search_size(fs_ctx, fs_image, fs_state, data, lba + i); ss)
-                        {
+                        if(auto ss = filesystem_search_size(fs_ctx, data, lba + i); ss)
                             LOG_R("sectors count ({}): {}", ss->second ? "UDF" : "ISO9660", ss->first);
+                    }
 
-                            if(trim_to_filesystem_size && !options.lba_end)
-                            {
-                                lba_end = ss->first;
-                                trim_to_filesystem_size = false;
-                                intervals.remove(lba_end, std::numeric_limits<int32_t>::max());
-                            }
-                        }
+                    if(!fs_ctx.udf_failure_reported && fs_ctx.udf_size.search_failed())
+                    {
+                        LOG_R("warning: UDF trailing anchor not found");
+                        fs_ctx.udf_failure_reported = true;
+                    }
+
+                    // the limit grows sector by sector while the trailing UDF anchor is searched
+                    if(trim_to_filesystem_size && !options.lba_end)
+                    {
+                        int32_t lba_end_new = filesystem_size_limit(fs_ctx).value_or(lba_end_capacity);
+                        if(lba_end_new < lba_end)
+                            intervals.remove(lba_end_new, std::numeric_limits<int32_t>::max());
+                        else
+                            intervals.add(lba_end, lba_end_new);
+                        lba_end = lba_end_new;
                     }
                 }
                 else

@@ -23,6 +23,7 @@ The separate Ponytail section below preserves the complete [upstream AGENTS.md](
 - Leave three empty lines after the include block. In files that use modules, leave one empty line between the includes and the module declaration, and three after the last module declaration or import.
 - Leave two empty lines between function implementations, including before any comments attached to the next function. This spacing does not apply to function declarations.
 - Start comments with lowercase text, use one sentence whenever possible, and omit the final period; preserve the casing of names, identifiers, and acronyms.
+- Do not use semicolons in comments or in documentation. Split the sentence or use a comma instead.
 - In CMake files, follow the same column limit where practical and use the available width instead of wrapping arguments onto many short lines.
 - In CMake files, enclose string literals in double quotes, for example `"string"`.
 
@@ -48,6 +49,7 @@ The separate Ponytail section below preserves the complete [upstream AGENTS.md](
 
 - Only the dump pass creates disc structure files such as `.physical` and `.dds`; refine never creates them.
 - Filesystem size detection works in memory on the sectors as they pass in ascending order, from the disc in the dump pass and from the image while refine analyzes it, and never seeks back into the dump file.
+- `drive::test` with its reference option runs only the read offset and C2 shift detection and skips the standard probes. The option holds the prefix of a good dump, reusable across drives, while a disc of the same title is in the drive, with C2 errors for the C2 shift. The detected read offset aligns the disc to the reference for the C2 shift. Both values are in the units of `drive.ixx` and are only printed.
 - Do not add or expand SpiralDrive tests at this stage unless explicitly requested.
 - Always explicitly set the drive to 4× speed before any test or diagnostic on CD media. Do not limit the speed for DVD and BD media.
 - Keep optical-drive tests gentle on the drive: use low repeat counts, never hammer failing sectors with many retries or long test loops, and stop a test when the drive struggles.

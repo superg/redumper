@@ -208,8 +208,8 @@ static const std::vector<DriveConfig> DRIVE_DATABASE =
     { "Optiarc" , "DVD RW AD-7910A"  , "1.D1", "seri-01 BT-LIGGY"    , "",  +48,   0, -135, ReadMethod::BE, SectorOrder::DATA_C2_SUB, Type::GENERIC  }, // seri
     // PATCHED PLEXTOR
     { "PLEXTOR" , "CD-R PX-S88T"     , "G106", ""                    , "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W1610A"   , "G105", ""                    , "",  +99, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W2410A"   , "G104", ""                    , "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  },
+    { "PLEXTOR" , "CD-R PX-W1610A"   , "G105", ""                    , "", +687, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  }, // CHECKED: D8 with subcode reads one sector earlier than without
+    { "PLEXTOR" , "CD-R PX-W2410A"   , "G104", ""                    , "", +686, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-W4824A"   , "G107", ""                    , "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  },
     { "PLEXTOR" , "CD-R PX-W5224A"   , "G104", ""                    , "",  +30, 294,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  },
     { "PLEXTOR" , "DVDR PX-755A"     , "G108", ""                    , "",  +30, 295,  -75, ReadMethod::D8, SectorOrder::DATA_C2_SUB, Type::PLEXTOR  },
@@ -226,16 +226,16 @@ static const std::vector<DriveConfig> DRIVE_DATABASE =
     
     // PLEXTOR
     { "PLEXTOR" , "CD-R PX-S88T"     , "1.06", "", "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::GENERIC  }, // CHECKED
-    { "PLEXTOR" , "CD-R PX-320A"     , "1.06", "", "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // CHECKED
+    { "PLEXTOR" , "CD-R PX-320A"     , "1.06", "", "", +686, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // CHECKED, D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-R412C"    , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-R820T"    , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W1210A"   , ""    , "", "",  +99, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W1210S"   , ""    , "", "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W124TS"   , ""    , "", "", +943, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W1610A"   , ""    , "", "",  +99, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W2410A"   , "1.04", "", "",  +98, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // CHECKED
+    { "PLEXTOR" , "CD-R PX-R820T"    , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // TODO: measure, D8 with subcode may read one sample earlier
+    { "PLEXTOR" , "CD-R PX-W1210A"   , ""    , "", "", +687, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
+    { "PLEXTOR" , "CD-R PX-W1210S"   , ""    , "", "", +686, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
+    { "PLEXTOR" , "CD-R PX-W124TS"   , ""    , "", "", +943, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // TODO: measure, D8 with subcode may read one sample earlier
+    { "PLEXTOR" , "CD-R PX-W1610A"   , ""    , "", "", +687, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
+    { "PLEXTOR" , "CD-R PX-W2410A"   , "1.04", "", "", +686, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // CHECKED, D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-W4220T"   , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
-    { "PLEXTOR" , "CD-R PX-W8220T"   , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
+    { "PLEXTOR" , "CD-R PX-W8220T"   , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // TODO: measure, D8 with subcode may read one sample earlier
     { "PLEXTOR" , "CD-R PX-W8432T"   , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
     // OTHER
     { "ASUS"    , "SDRW-08D2S-U"     , "A812", "", "",    +6,  0,    0, ReadMethod::BE, SectorOrder::DATA_SUB_C2, Type::GENERIC  }, // internal model: LG GP75N

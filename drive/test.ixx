@@ -1,6 +1,7 @@
 module;
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <optional>
@@ -13,15 +14,18 @@ export module drive.test;
 
 import cd.cd;
 import cd.common;
+import cd.dump;
 import cd.subcode;
 import cd.toc;
 import common;
+import drive;
 import drive.mediatek;
 import drive.plextor;
 import options;
 import scsi.cmd;
 import scsi.mmc;
 import scsi.sptd;
+import utils.animation;
 import utils.file_io;
 import utils.logger;
 
@@ -51,6 +55,170 @@ const std::map<READ_CDDA_SubCode, std::string> SUB_CODE_STRING = {
 };
 
 
+const uint32_t READ_OFFSET_SECTORS = 4;
+const uint32_t READ_OFFSET_SECTORS_LIMIT = 1000;
+const uint32_t C2_SHIFT_SECTORS = 3;
+const uint32_t C2_SHIFT_SECTORS_LIMIT = 100;
+const uint32_t C2_SHIFT_SCSI_ERRORS_LIMIT = 10;
+const uint32_t C2_SHIFT_MISMATCH_LIMIT = 100;
+
+
+// detects the drive read offset by finding a sector the drive returns scrambled in an error free dump
+std::optional<int32_t> drive_test_read_offset(Context &ctx, const Options &options, std::fstream &fs_scram, int32_t lba_start, int32_t lba_end)
+{
+    std::optional<int32_t> read_offset;
+
+    auto layout = sector_order_layout(ctx.drive_config.sector_order);
+
+    std::vector<uint8_t> sector_buffer(CD_RAW_DATA_SIZE);
+    std::vector<uint8_t> data_reference(CD_DATA_SIZE * (2 * READ_OFFSET_SECTORS + 1));
+
+    lba_end = std::min(lba_end, lba_start + (int32_t)READ_OFFSET_SECTORS_LIMIT);
+    for(int32_t lba = lba_start; lba < lba_end && !read_offset; ++lba)
+    {
+        LOGC_RF("{} LBA: {:6}/{}, read offset", spinner_animation(), lba, lba_end);
+
+        bool unscrambled = options.force_unscrambled;
+        auto status = read_sectors(*ctx.sptd, sector_buffer, unscrambled, ctx.drive_config, lba, 1, false);
+        if(status.status_code || unscrambled)
+            continue;
+
+        read_entry(fs_scram, data_reference.data(), CD_DATA_SIZE, lba - LBA_START - READ_OFFSET_SECTORS, 2 * READ_OFFSET_SECTORS + 1, 0, 0);
+
+        // a sector found once on a sample boundary is error free and not silence
+        std::span<const uint8_t> data(sector_buffer.data() + layout.data_offset, CD_DATA_SIZE);
+        auto it = std::search(data_reference.begin(), data_reference.end(), data.begin(), data.end());
+        if(it != data_reference.end() && std::search(it + 1, data_reference.end(), data.begin(), data.end()) == data_reference.end())
+        {
+            int32_t offset = (int32_t)(READ_OFFSET_SECTORS * CD_DATA_SIZE) - (int32_t)(it - data_reference.begin());
+            if(offset % CD_SAMPLE_SIZE == 0)
+                read_offset = offset / CD_SAMPLE_SIZE;
+        }
+    }
+
+    if(read_offset)
+        LOG_R("read offset: {:+}", *read_offset);
+    else
+        LOG_R("read offset: no scrambled sector found in reference dump");
+
+    return read_offset;
+}
+
+
+// detects the drive C2 shift by lining up the samples that differ from an error free dump with the C2 bits the drive reports
+void drive_test_c2_shift(Context &ctx, const Options &options, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, int32_t lba_start, int32_t lba_end, int32_t read_offset)
+{
+    auto layout = sector_order_layout(ctx.drive_config.sector_order);
+    if(layout.c2_offset == CD_RAW_DATA_SIZE)
+    {
+        LOG("C2 shift: sector order has no C2");
+        return;
+    }
+
+    // sectors the drive returns unscrambled are aligned to the disc write offset
+    int32_t data_drive_offset = read_offset;
+    if(options.dump_write_offset)
+        data_drive_offset = -*options.dump_write_offset;
+    else if(auto disc_offset = find_disc_offset(toc, fs_state, fs_scram))
+        data_drive_offset = -*disc_offset;
+
+    std::vector<uint8_t> sector_buffer(CD_RAW_DATA_SIZE * C2_SHIFT_SECTORS);
+    std::vector<uint8_t> c2(CD_C2_SIZE * C2_SHIFT_SECTORS);
+    std::vector<uint8_t> data_reference(CD_DATA_SIZE);
+    std::vector<State> state_reference(CD_DATA_SIZE_SAMPLES);
+    std::vector<uint8_t> mismatch(CD_DATA_SIZE_SAMPLES);
+    std::vector<uint32_t> hits(CD_C2_SIZE * (C2_SHIFT_SECTORS - 1) + 1);
+
+    uint32_t mismatches = 0;
+    uint32_t sectors = 0;
+    uint32_t scsi_errors = 0;
+    uint32_t clean_match = 0;
+    uint32_t clean_mismatch = 0;
+
+    // one pass without retries, stops early to stay gentle on the drive
+    for(int32_t lba = lba_start; lba < lba_end && sectors < C2_SHIFT_SECTORS_LIMIT && scsi_errors < C2_SHIFT_SCSI_ERRORS_LIMIT; ++lba)
+    {
+        LOGC_RF("{} [{:3}%] LBA: {:6}/{}, C2 sectors: {}/{}", spinner_animation(), 100 * (lba - lba_start) / (lba_end - lba_start), lba, lba_end, sectors, C2_SHIFT_SECTORS_LIMIT);
+
+        // the C2 of a sector is looked for in the same read command, as read_sector does
+        bool unscrambled = options.force_unscrambled;
+        auto status = read_sectors(*ctx.sptd, sector_buffer, unscrambled, ctx.drive_config, lba, C2_SHIFT_SECTORS, false);
+        if(status.status_code)
+        {
+            ++scsi_errors;
+
+            if(options.verbose)
+                LOGC_R("[LBA: {:6}] SCSI error ({})", lba, SPTD::StatusMessage(status));
+
+            continue;
+        }
+        scsi_errors = 0;
+
+        for(uint32_t i = 0; i < C2_SHIFT_SECTORS; ++i)
+            std::copy_n(sector_buffer.data() + layout.size * i + layout.c2_offset, CD_C2_SIZE, c2.data() + CD_C2_SIZE * i);
+
+        int32_t offset = unscrambled ? data_drive_offset : read_offset;
+        read_entry(fs_scram, data_reference.data(), CD_DATA_SIZE, lba - LBA_START, 1, offset * CD_SAMPLE_SIZE, 0);
+        read_entry(fs_state, (uint8_t *)state_reference.data(), CD_DATA_SIZE_SAMPLES, lba - LBA_START, 1, offset, (uint8_t)State::ERROR_SKIP);
+
+        uint32_t count = 0;
+        for(uint32_t i = 0; i < CD_DATA_SIZE_SAMPLES; ++i)
+        {
+            mismatch[i] =
+                state_reference[i] == State::SUCCESS && memcmp(sector_buffer.data() + layout.data_offset + i * CD_SAMPLE_SIZE, data_reference.data() + i * CD_SAMPLE_SIZE, CD_SAMPLE_SIZE) != 0;
+            count += mismatch[i];
+        }
+
+        if(c2_bits_count(c2))
+        {
+            if(count)
+            {
+                c2_shift_count(hits, mismatch, c2);
+                mismatches += count;
+                ++sectors;
+            }
+        }
+        else if(count)
+        {
+            ++clean_mismatch;
+
+            if(clean_mismatch >= C2_SHIFT_MISMATCH_LIMIT && clean_mismatch > clean_match)
+                throw_line("disc data doesn't match reference dump");
+        }
+        else
+            ++clean_match;
+    }
+
+    if(mismatches)
+    {
+        auto best = std::max_element(hits.begin(), hits.end());
+        LOG_R("C2 shift: {} (mismatching samples flagged: {}/{}, sectors: {})", best - hits.begin(), *best, mismatches, sectors);
+        if(*best * 2 < mismatches)
+            LOG("warning: most mismatching samples are not flagged by C2");
+    }
+    else
+        LOG_R("C2 shift: no C2 errors found");
+}
+
+
+// detects drive properties by comparing the disc with its error free dump
+void drive_test_reference(Context &ctx, const Options &options, const TOC &toc)
+{
+    std::fstream fs_scram(options.drive_test_reference + ".scram", std::fstream::in | std::fstream::binary);
+    std::fstream fs_state(options.drive_test_reference + ".state", std::fstream::in | std::fstream::binary);
+    if(!fs_scram.is_open() || !fs_state.is_open())
+        throw_line("unable to open reference dump files ({})", options.drive_test_reference);
+
+    int32_t lba_start = options.lba_start ? *options.lba_start : toc.sessions.front().tracks.front().lba_start;
+    int32_t lba_end = options.lba_end ? *options.lba_end : toc.sessions.back().tracks.back().lba_start;
+
+    // the detected read offset aligns the disc to the reference, the configured one is the fallback
+    auto read_offset = drive_test_read_offset(ctx, options, fs_scram, lba_start, lba_end);
+
+    drive_test_c2_shift(ctx, options, toc, fs_scram, fs_state, lba_start, lba_end, read_offset ? *read_offset : ctx.drive_config.read_offset);
+}
+
+
 export int redumper_drive_test(Context &ctx, Options &options)
 {
     int exit_code = 0;
@@ -62,6 +230,12 @@ export int redumper_drive_test(Context &ctx, Options &options)
     if(status.status_code)
         throw_line("failed to read TOC, SCSI ({})", SPTD::StatusMessage(status));
     TOC toc(toc_buffer, false);
+
+    if(!options.drive_test_reference.empty())
+    {
+        drive_test_reference(ctx, options, toc);
+        return exit_code;
+    }
 
     std::optional<int32_t> data_lba, audio_lba;
     for(auto const &s : toc.sessions)

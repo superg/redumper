@@ -1,6 +1,7 @@
 module;
 #include <cstdint>
 #include <cstring>
+#include <span>
 
 export module cd.cd;
 
@@ -133,6 +134,20 @@ export bool MSF_valid(MSF msf)
 export bool BCDMSF_valid(MSF bcdmsf)
 {
     return MSF_valid(BCDMSF_to_MSF(bcdmsf));
+}
+
+
+// adds to every C2 shift candidate the number of mismatching sector samples that the C2 stream flags at that shift
+export void c2_shift_count(std::span<uint32_t> hits, std::span<const uint8_t> mismatch, std::span<const uint8_t> c2)
+{
+    for(uint32_t i = 0; i < mismatch.size(); ++i)
+    {
+        if(!mismatch[i])
+            continue;
+
+        for(uint32_t s = 0; s < hits.size(); ++s)
+            hits[s] += (c2[i / 2 + s] & (i % 2 ? 0x0F : 0xF0)) != 0;
+    }
 }
 
 }

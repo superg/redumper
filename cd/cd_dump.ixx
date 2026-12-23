@@ -172,7 +172,7 @@ void check_fix_byte_desync(Context &ctx, uint32_t &subcode_byte_desync_counter, 
 }
 
 
-std::optional<int32_t> find_disc_offset(const TOC &toc, std::fstream &fs_state, std::fstream &fs_scram)
+export std::optional<int32_t> find_disc_offset(const TOC &toc, std::fstream &fs_state, std::fstream &fs_scram)
 {
     for(auto &s : toc.sessions)
     {

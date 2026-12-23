@@ -128,6 +128,21 @@ redumper drive::test --drive=<drive> --drive-test-skip-plextor-leadin
 redumper drive::test --drive=<drive> --drive-test-skip-cache-read
 ```
 
+To detect the read offset and the C2 shift of a drive, insert a disc and provide the dump files prefix of an error-free dump of the same disc. Only these two detections run in this mode:
+
+```console
+redumper drive::test --drive=<drive> --drive-test-reference=<path/name>
+```
+
+The read offset is the position at which a sector read from the disc is found in the reference `.scram` file. It is relative to the reference, so make the reference dump with a drive whose read offset is known.
+
+Some drives report C2 error pointers shifted against the data they belong to. Detecting the C2 shift needs an error-free reference dump and a disc with the same data that reads with C2 errors. There are two ways to get such a pair:
+
+- Two discs of the same mastering, one clean and one damaged. Dump the clean disc as the reference and insert the damaged disc for the test. A different mastering of the same title does not work, because its data does not match the reference.
+- Any CD of no value. Dump it first as the reference, then damage it on purpose, for example by drawing on the data side with a black permanent marker or anything else that introduces C2 errors, and insert it for the test.
+
+The disc is read once and compared with the reference `.scram` and `.state` files, and the shift at which the differing samples line up with the reported C2 errors is printed. The scan stops as soon as enough C2 errors are collected, and `--lba-start` and `--lba-end` limit it to the damaged area.
+
 The normal `disc` workflow can also attempt to detect the sector order of an unrecognized generic drive:
 
 ```console

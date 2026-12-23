@@ -442,18 +442,12 @@ export std::ostream &redump_print_subq(std::ostream &os, int32_t lba, const Chan
 }
 
 
-export SPTD::Status read_sector(SPTD &sptd, uint8_t *sector, bool &unscrambled, const DriveConfig &drive_config, int32_t lba, bool flush_cache)
+// reads sectors in the drive sector order into a buffer of CD_RAW_DATA_SIZE per sector, the first sector is scrambled back if the drive unscrambles it
+export SPTD::Status read_sectors(SPTD &sptd, std::span<uint8_t> sector_buffer, bool &unscrambled, const DriveConfig &drive_config, int32_t lba, uint32_t sectors_count, bool flush_cache)
 {
     SPTD::Status status;
 
     auto layout = sector_order_layout(drive_config.sector_order);
-
-    // PLEXTOR: C2 is shifted 294/295 bytes late (drive dependent), read as much sectors as needed to get whole C2
-    // as a consequence, lead-out overread will fail a few sectors earlier
-    uint32_t sectors_count = 1 + scale_up(drive_config.c2_shift, CD_C2_SIZE);
-
-    // cmd_read_cdda / cmd_read_cd functions internally "knows" this buffer size
-    std::vector<uint8_t> sector_buffer(CD_RAW_DATA_SIZE * sectors_count);
 
     if(is_omnidrive_firmware(drive_config))
     {
@@ -513,6 +507,23 @@ export SPTD::Status read_sector(SPTD &sptd, uint8_t *sector, bool &unscrambled, 
             }
         }
     }
+
+    return status;
+}
+
+
+export SPTD::Status read_sector(SPTD &sptd, uint8_t *sector, bool &unscrambled, const DriveConfig &drive_config, int32_t lba, bool flush_cache)
+{
+    auto layout = sector_order_layout(drive_config.sector_order);
+
+    // PLEXTOR: C2 is shifted 294/295 bytes late (drive dependent), read as much sectors as needed to get whole C2
+    // as a consequence, lead-out overread will fail a few sectors earlier
+    uint32_t sectors_count = 1 + scale_up(drive_config.c2_shift, CD_C2_SIZE);
+
+    // cmd_read_cdda / cmd_read_cd functions internally "knows" this buffer size
+    std::vector<uint8_t> sector_buffer(CD_RAW_DATA_SIZE * sectors_count);
+
+    SPTD::Status status = read_sectors(sptd, sector_buffer, unscrambled, drive_config, lba, sectors_count, flush_cache);
 
     if(!status.status_code)
     {

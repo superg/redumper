@@ -44,6 +44,8 @@ add_gtest(gtest_lbamsf
         "${CMAKE_SOURCE_DIR}/cd/cd.ixx"
 )
 
+add_gtest(gtest_c2_shift SOURCE "test_c2_shift.cc" MODULES "${CMAKE_SOURCE_DIR}/cd/cd.ixx")
+
 add_gtest(gtest_bcd
     SOURCE  "test_bcd.cc"
     MODULES

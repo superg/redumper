@@ -88,6 +88,7 @@ export struct Options
     bool force_flash;
     bool drive_test_skip_plextor_leadin;
     bool drive_test_skip_cache_read;
+    std::string drive_test_reference;
     std::unique_ptr<std::string> host_certificate;
     std::unique_ptr<std::string> host_private_key;
     bool skip_subcode_desync;
@@ -360,6 +361,8 @@ export struct Options
                         drive_test_skip_plextor_leadin = true;
                     else if(key == "--drive-test-skip-cache-read")
                         drive_test_skip_cache_read = true;
+                    else if(key == "--drive-test-reference")
+                        s_value = &drive_test_reference;
                     else if(key == "--host-certificate")
                     {
                         host_certificate = std::make_unique<std::string>();
@@ -512,6 +515,7 @@ export struct Options
         LOG("\t(drive test)");
         LOG("\t--drive-test-skip-plextor-leadin\tskip testing for PLEXTOR negative lead-in range access");
         LOG("\t--drive-test-skip-cache-read    \tskip testing for MEDIATEK cache read command (F1)");
+        LOG("\t--drive-test-reference=VALUE    \tonly detect drive read offset and C2 shift (disc with C2 errors), VALUE is the prefix of error free dump files of the disc");
         LOG("");
         LOG("\t(SpiralDrive)");
         LOG("\t--spiraldrive-dreamcast         \tenable GD-ROM HD session before disc commands, spiral::dump: continue past SD lead-out");

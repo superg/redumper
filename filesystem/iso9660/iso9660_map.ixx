@@ -64,7 +64,10 @@ uint32_t directory_extent_get_length(DataReader *data_reader, int32_t lba)
     if(data_reader->read(sector.data(), lba, 1) == 1)
     {
         auto dr = (DirectoryRecord &)sector[0];
-        return dr.data_length.lsb;
+
+        // a path table can list a directory that is not on the disc, the sector there holds other data and no usable length
+        if(directory_record_is_valid(dr))
+            return dr.data_length.lsb;
     }
 
     return 0;
@@ -169,7 +172,7 @@ std::vector<Area> area_map(DataReader *data_reader, uint32_t sectors_count)
             area_map.emplace(lba, Area{ lba, Area::Type::DIRECTORY_EXTENT, dr_extent_length, name });
 
             std::vector<uint8_t> directory_extent(dr_extent_sectors_count * sector_size);
-            if(data_reader->read(directory_extent.data(), pr.offset, dr_extent_sectors_count) == dr_extent_sectors_count)
+            if(dr_extent_sectors_count && data_reader->read(directory_extent.data(), pr.offset, dr_extent_sectors_count) == dr_extent_sectors_count)
             {
                 auto directory_records = directory_extent_get_records(directory_extent);
                 for(auto const &dr : directory_records)

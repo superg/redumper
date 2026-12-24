@@ -3,7 +3,10 @@ module;
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <vector>
 #include "throw_line.hh"
@@ -11,22 +14,237 @@ module;
 export module cd.protection;
 
 import cd.cd;
+import cd.cdrom;
 import cd.common;
 import cd.subcode;
 import cd.toc;
 import common;
 import filesystem.iso9660;
 import options;
+import readers.data_reader;
 import readers.image_scram_reader;
 import utils.file_io;
 import utils.logger;
 import utils.misc;
 import utils.strings;
+import utils.win32;
 
 
 
 namespace gpsxre
 {
+
+// ring protection found by its filesystem signature
+export struct Ring
+{
+    std::string name;
+    // LBA [start, end)
+    std::vector<std::pair<int32_t, int32_t>> ranges;
+    // the first range starts inside unreadable sectors and the sector at its start cannot be located
+    bool open_start;
+    // the last range runs to the end of the disc and the sector at its end cannot be located
+    bool open_end;
+};
+
+
+std::vector<iso9660::Area>::const_iterator find_file_extent(const std::vector<iso9660::Area> &area_map, const std::string &name)
+{
+    return std::find_if(area_map.begin(), area_map.end(), [&name](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == name; });
+}
+
+
+// the only place that knows ring signatures, the drive and the image callers locate the returned ranges on their own
+export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vector<iso9660::Area> &area_map)
+{
+    std::optional<Ring> ring;
+
+    iso9660::PrimaryVolumeDescriptor pvd;
+    if(!iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)pvd, data_reader, iso9660::VolumeDescriptorType::PRIMARY))
+        return ring;
+
+    auto volume_identifier = iso9660::identifier_to_string(pvd.volume_identifier);
+
+    Ring r;
+    r.open_start = false;
+    r.open_end = false;
+
+    // Datel V2 (Crazy Taxi based)
+    if(volume_identifier == "CRAZY_TAXI")
+    {
+        for(uint32_t i = 0; i + 1 < area_map.size() && r.ranges.empty(); ++i)
+        {
+            if(area_map[i].type != iso9660::Area::Type::DIRECTORY_EXTENT || area_map[i + 1].type != iso9660::Area::Type::FILE_EXTENT)
+                continue;
+
+            int32_t lba_start = area_map[i].lba + scale_up(area_map[i].size, FORM1_DATA_SIZE);
+            int32_t lba_end = area_map[i + 1].lba;
+            if(lba_start < lba_end)
+            {
+                r.name = "PS2/Datel Ring";
+                r.ranges.emplace_back(lba_start, lba_end);
+            }
+        }
+    }
+    // Codebreaker
+    else if(volume_identifier == "CODEBREAKER" || volume_identifier == "ZONEFREE_DVD")
+    {
+        auto path_table_m_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::PATH_TABLE_M; });
+        auto zero_it = find_file_extent(area_map, "/0.BIN");
+        auto z_it = find_file_extent(area_map, "/Z.BIN");
+        auto volume_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::VOLUME_END_MARKER; });
+
+        if(path_table_m_it != area_map.end() && zero_it != area_map.end() && z_it != area_map.end() && volume_end_it != area_map.end())
+        {
+            r.name = "PS2/CodeBreaker Ring";
+            r.ranges.emplace_back(path_table_m_it->lba + scale_up(path_table_m_it->size, FORM1_DATA_SIZE), zero_it->lba);
+            r.ranges.emplace_back(z_it->lba + scale_up(z_it->size, FORM1_DATA_SIZE), volume_end_it->lba);
+            r.open_end = true;
+        }
+    }
+    // Datel EXE Ring
+    else if(volume_identifier == "PSPGAMESHARK")
+    {
+        auto setup_exe_it = find_file_extent(area_map, "/SETUP.EXE");
+        auto ico_it = find_file_extent(area_map, "/SHARKLOGOS.ICO");
+
+        if(setup_exe_it != area_map.end() && ico_it != area_map.end())
+        {
+            std::vector<uint8_t> data(FORM1_DATA_SIZE);
+            if(data_reader->read(data.data(), setup_exe_it->lba, 1) == 1)
+            {
+                uint64_t exe_size = get_pe_executable_extent(data);
+                if(exe_size)
+                {
+                    r.name = "PC/Datel EXE Ring";
+                    int32_t lba_start = setup_exe_it->lba + scale_up(exe_size, FORM1_DATA_SIZE);
+                    r.ranges.emplace_back(lba_start, ico_it->lba);
+                }
+            }
+        }
+    }
+    // Datel DVD Region X, the ring is inside a dummy file that starts in the unreadable sectors of the older Datel protection
+    else if(volume_identifier == "DVDREGIONX")
+    {
+        auto big_it = find_file_extent(area_map, "/BIG.DAT");
+
+        if(big_it != area_map.end())
+        {
+            r.name = "PS2/Datel BIG.DAT Ring";
+            int32_t lba_end = big_it->lba + scale_up(big_it->size, FORM1_DATA_SIZE);
+            r.ranges.emplace_back(big_it->lba, lba_end);
+            r.open_start = true;
+        }
+    }
+    // Blaze (Wild Wild Racing based)
+    else if(volume_identifier.empty())
+    {
+        auto movies_it = find_file_extent(area_map, "/MOVIES/CREDITS1.PSS");
+        auto exe_it = find_file_extent(area_map, "/SLES_500.09");
+
+        if(exe_it != area_map.end() && movies_it != area_map.end())
+        {
+            r.name = "PS2/WWR Ring";
+            r.ranges.emplace_back(movies_it->lba, exe_it->lba);
+        }
+    }
+
+    if(!r.ranges.empty())
+        ring = r;
+
+    return ring;
+}
+
+
+// stores the located sample ranges of a ring and describes them, sample ranges go in the order of the ring LBA ranges
+export std::string ring_protect(Context &ctx, const Ring &ring, std::span<const std::pair<int32_t, int32_t>> sample_ranges)
+{
+    std::string ranges_message;
+    std::string offset_message;
+
+    for(uint32_t i = 0; i < ring.ranges.size(); ++i)
+    {
+        auto const &r = ring.ranges[i];
+        auto const &s = sample_ranges[i];
+
+        ranges_message += std::format("{}{}-{}", i ? ":" : "", r.first, r.second);
+
+        // an open range is not located at one of its ends and has no offset
+        if((!ring.open_start || i) && (!ring.open_end || i + 1 < ring.ranges.size()))
+        {
+            int32_t offset_start = s.first - lba_to_sample(r.first, 0);
+            int32_t offset_end = s.second - lba_to_sample(r.second, 0);
+            if(offset_start != offset_end)
+                offset_message = std::format(", offset: {:+}", offset_end);
+        }
+
+        ctx.protection.emplace_back(s.first, s.second);
+    }
+
+    return std::format("{}, range: {}{}", ring.name, ranges_message, offset_message);
+}
+
+
+std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
+{
+    std::string protection;
+
+    // single session with at least one track
+    if(toc.sessions.size() != 1 || toc.sessions.front().tracks.size() < 2)
+        return protection;
+
+    // first track is data
+    if(!(toc.sessions.front().tracks[0].control & (uint8_t)ChannelQ::Control::DATA))
+        return protection;
+
+    int32_t track1_start = toc.sessions.front().tracks[0].lba_start;
+    int32_t track1_end = std::min(toc.sessions.front().tracks[1].lba_start, (int32_t)sectors_count + LBA_START);
+
+    auto write_offset = track_offset_by_sync(track1_start, track1_end, fs_state, fs_scram);
+    if(!write_offset)
+        return protection;
+
+    uint32_t file_offset = (track1_start - LBA_START) * CD_DATA_SIZE + *write_offset * CD_SAMPLE_SIZE;
+    auto form1_reader = std::make_unique<Image_SCRAM_Reader>(fs_scram, file_offset, track1_end - track1_start);
+
+    // the area map throws on a logical block size that differs from the sector size
+    iso9660::PrimaryVolumeDescriptor pvd;
+    if(!iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)pvd, form1_reader.get(), iso9660::VolumeDescriptorType::PRIMARY)
+        || pvd.logical_block_size.lsb && pvd.logical_block_size.lsb != form1_reader->sectorSize())
+        return protection;
+
+    auto ring = detect_ring(form1_reader.get(), iso9660::area_map(form1_reader.get(), track1_end - track1_start));
+    if(!ring)
+        return protection;
+
+    std::vector<std::pair<int32_t, int32_t>> sample_ranges;
+    for(uint32_t i = 0; i < ring->ranges.size(); ++i)
+    {
+        auto const &r = ring->ranges[i];
+
+        // the first ring sector is skipped in a dump made with rings detection, the sectors before it give its position
+        constexpr int32_t SECTORS_BEFORE = 4;
+        int32_t sample_start = lba_to_sample(r.first, *write_offset);
+        if(!ring->open_start || i)
+        {
+            auto offset_start = track_offset_by_sync(r.first - SECTORS_BEFORE, r.first, fs_state, fs_scram);
+            sample_start = lba_to_sample(r.first, offset_start ? *offset_start : *write_offset);
+        }
+
+        int32_t sample_end = lba_to_sample(r.second + OVERREAD_COUNT, 0);
+        if(!ring->open_end || i + 1 < ring->ranges.size())
+        {
+            auto offset_end = track_offset_by_sync(r.second, track1_end, fs_state, fs_scram);
+            sample_end = lba_to_sample(r.second, offset_end ? *offset_end : *write_offset);
+        }
+
+        sample_ranges.emplace_back(sample_start, sample_end);
+    }
+
+    protection = ring_protect(ctx, *ring, sample_ranges);
+
+    return protection;
+}
+
 
 std::string detect_datel(Context &ctx, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
 {
@@ -80,6 +298,9 @@ std::string detect_datel(Context &ctx, const TOC &toc, std::fstream &fs_scram, s
     if(!protected_filename.empty())
     {
         std::pair<int32_t, int32_t> range(0, 0);
+        uint32_t c2_sectors = 0;
+
+        // the range runs from the first to the last C2 sector of the window, some discs or drives leave sectors without C2 errors in between
         for(int32_t lba = first_file_lba, lba_end = std::min(track1_end, 5000); lba < lba_end; ++lba)
         {
             std::vector<State> state(CD_DATA_SIZE_SAMPLES);
@@ -90,17 +311,13 @@ std::string detect_datel(Context &ctx, const TOC &toc, std::fstream &fs_scram, s
                 if(!range.first)
                     range.first = lba;
                 range.second = lba + 1;
-            }
-            else
-            {
-                if(range.first)
-                    break;
+                ++c2_sectors;
             }
         }
 
         if(range.second > range.first)
         {
-            protection = std::format("PS2/Datel {}, C2: {}, range: {}-{}", protected_filename, range.second - range.first, range.first, range.second - 1);
+            protection = std::format("PS2/Datel {}, C2: {}, range: {}-{}", protected_filename, c2_sectors, range.first, range.second - 1);
 
             ctx.protection.emplace_back(lba_to_sample(range.first, *write_offset), lba_to_sample(range.second, *write_offset));
         }
@@ -307,6 +524,10 @@ export int redumper_protection(Context &ctx, Options &options)
     auto sectors_count = (uint32_t)(std::filesystem::file_size(image_prefix + ".state") / CD_DATA_SIZE_SAMPLES);
 
     std::vector<std::string> protections;
+
+    auto rings = detect_rings(ctx, toc, fs_scram, fs_state, sectors_count, options);
+    if(!rings.empty())
+        protections.push_back(rings);
 
     auto datel = detect_datel(ctx, toc, fs_scram, fs_state, sectors_count, options);
     // check other protections

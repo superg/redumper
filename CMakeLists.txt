@@ -112,6 +112,7 @@ target_sources(redumper
     "cd/offset_manager.ixx"
     "cd/pid.ixx"
     "cd/protection.ixx"
+    "cd/cd_repair.ixx"
     "cd/cd_scrambler.ixx"
     "cd/cd_split.ixx"
     "cd/subcode.ixx"

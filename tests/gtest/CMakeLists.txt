@@ -70,9 +70,14 @@ target_compile_definitions(gtest_unscramble PRIVATE
 add_gtest(gtest_bd SOURCE "test_bd.cc" MODULES "${CMAKE_SOURCE_DIR}/cd/cd.ixx" "${CMAKE_SOURCE_DIR}/cd/cdrom.ixx" "${CMAKE_SOURCE_DIR}/crc/crc.ixx" "${CMAKE_SOURCE_DIR}/dvd/bd.ixx"
     "${CMAKE_SOURCE_DIR}/dvd/bd_scrambler.ixx" "${CMAKE_SOURCE_DIR}/dvd/dvd_edc.ixx" "${CMAKE_SOURCE_DIR}/scsi/mmc.ixx" "${CMAKE_SOURCE_DIR}/utils/endian.ixx" "${CMAKE_SOURCE_DIR}/utils/misc.ixx")
 
+add_gtest(gtest_ecc SOURCE "test_ecc.cc" MODULES "${CMAKE_SOURCE_DIR}/cd/cd.ixx" "${CMAKE_SOURCE_DIR}/cd/cdrom.ixx" "${CMAKE_SOURCE_DIR}/cd/cd_ecc.ixx" "${CMAKE_SOURCE_DIR}/cd/cd_edc.ixx"
+    "${CMAKE_SOURCE_DIR}/crc/crc.ixx" "${CMAKE_SOURCE_DIR}/utils/galois.ixx" "${CMAKE_SOURCE_DIR}/utils/misc.ixx")
+
 add_gtest(gtest_crc
     SOURCE  "test_crc.cc"
     MODULES
+        "${CMAKE_SOURCE_DIR}/cd/cd.ixx"
+        "${CMAKE_SOURCE_DIR}/cd/cdrom.ixx"
         "${CMAKE_SOURCE_DIR}/crc/crc.ixx"
         "${CMAKE_SOURCE_DIR}/crc/crc16_gsm.ixx"
         "${CMAKE_SOURCE_DIR}/crc/crc32.ixx"

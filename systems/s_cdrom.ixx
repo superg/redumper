@@ -94,15 +94,13 @@ public:
             {
                 bool error_detected = false;
 
-                Sector::ECC ecc(ECC().Generate((uint8_t *)&sector.header));
-                if(memcmp(ecc.p_parity, sector.mode1.ecc.p_parity, sizeof(ecc.p_parity)) || memcmp(ecc.q_parity, sector.mode1.ecc.q_parity, sizeof(ecc.q_parity)))
+                if(ecc_verify(sector) != ECCStatus::VALID)
                 {
                     ranges_append(ecc_errors, s);
                     error_detected = true;
                 }
 
-                uint32_t edc = EDC().update((uint8_t *)&sector, offsetof(Sector, mode1.edc)).final();
-                if(edc != sector.mode1.edc)
+                if(!edc_valid(sector))
                 {
                     ranges_append(edc_errors, s);
                     error_detected = true;
@@ -130,9 +128,7 @@ public:
                     // Form2 EDC can be zero depending on mastering utility
                     if(sector.mode2.xa.form2.edc)
                     {
-                        uint32_t edc = EDC().update((uint8_t *)&sector.mode2.xa.sub_header, offsetof(Sector, mode2.xa.form2.edc) - offsetof(Sector, mode2.xa.sub_header)).final();
-
-                        if(edc != sector.mode2.xa.form2.edc)
+                        if(!edc_valid(sector))
                         {
                             ranges_append(edc_errors, s);
                             ++redump_errors;
@@ -148,39 +144,17 @@ public:
 
                     bool error_detected = false;
 
-                    // EDC
-                    uint32_t edc = EDC().update((uint8_t *)&sector.mode2.xa.sub_header, offsetof(Sector, mode2.xa.form1.edc) - offsetof(Sector, mode2.xa.sub_header)).final();
-                    if(edc != sector.mode2.xa.form1.edc)
+                    if(!edc_valid(sector))
                     {
                         ranges_append(edc_errors, s);
                         error_detected = true;
                     }
 
-                    // ECC
-                    // modifies sector, make sure sector data is not used after ECC calculation, otherwise header has to be restored
-                    Sector::Header header = sector.header;
-                    std::fill_n((uint8_t *)&sector.header, sizeof(sector.header), 0);
-
-                    Sector::ECC ecc(ECC().Generate((uint8_t *)&sector.header));
-                    if(memcmp(ecc.p_parity, sector.mode2.xa.form1.ecc.p_parity, sizeof(ecc.p_parity)) || memcmp(ecc.q_parity, sector.mode2.xa.form1.ecc.q_parity, sizeof(ecc.q_parity)))
+                    if(auto ecc_status = ecc_verify(sector); ecc_status != ECCStatus::VALID)
                     {
-                        // [PSX] On multi-track discs with zeroed Form2 EDC, the last sector of the data track has ECC calculated with a non-zeroed header
-                        sector.header = header;
-                        ecc = ECC().Generate((uint8_t *)&sector.header);
-                        if(memcmp(ecc.p_parity, sector.mode2.xa.form1.ecc.p_parity, sizeof(ecc.p_parity)) || memcmp(ecc.q_parity, sector.mode2.xa.form1.ecc.q_parity, sizeof(ecc.q_parity)))
-                        {
-                            ranges_append(ecc_errors, s);
-                        }
-                        else
-                        {
-                            ranges_append(ecc_nc_errors, s);
-                        }
-
+                        ranges_append(ecc_status == ECCStatus::NON_COMPLIANT ? ecc_nc_errors : ecc_errors, s);
                         error_detected = true;
                     }
-
-                    // restore modified sector header
-                    sector.header = header;
 
                     // log dual ECC/EDC mismatch as one error
                     if(error_detected)

@@ -442,6 +442,8 @@ export struct Options
         LOG("\tspiral::refine\tcreates or refines redumper output files from a physical CD capture");
         LOG("\tdump::extra   \tdumps extended disc areas such as lead-in and lead-out using specific drives");
         LOG("\trefine        \trefines dump files by re-reading the disc");
+        LOG("\trepair        \trepairs erroneous data sectors of dump files using their ECC");
+        LOG("\trepair::reset \tmarks data sectors of dump files with mismatching ECC or EDC as erroneous");
         LOG("\tdvdkey        \textracts DVD CSS keys from the disc or cracks title keys on region mismatch");
         LOG("\teject         \tejects drive tray");
         LOG("\tdvdisokey     \tcracks DVD CSS keys directly from iso dump, no drive required");

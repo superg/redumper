@@ -49,6 +49,14 @@ export struct GF256
             return 0;
         return exp[log[a] + log[b]];
     }
+
+    // divide a / b in GF(2^8), b is not zero
+    uint8_t div(uint8_t a, uint8_t b) const
+    {
+        if(a == 0)
+            return 0;
+        return exp[log[a] - log[b] + 255];
+    }
 };
 
 }

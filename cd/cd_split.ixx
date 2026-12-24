@@ -55,15 +55,6 @@ const uint32_t OFFSET_SHIFT_MAX_SECTORS = 4;
 const uint32_t OFFSET_SHIFT_SYNC_TOLERANCE = 2;
 
 
-// run of consecutive data sectors
-struct SyncRecord
-{
-    int32_t lba;
-    uint32_t count;
-    int32_t sample_offset;
-};
-
-
 int32_t byte_offset_by_magic(int32_t lba_start, int32_t lba_end, std::fstream &state_fs, std::fstream &scm_fs, const std::vector<uint8_t> &magic)
 {
     int32_t write_offset = std::numeric_limits<int32_t>::max();
@@ -558,7 +549,6 @@ void analyze_scram_samples(std::vector<std::vector<std::pair<int32_t, int32_t>>>
     uint32_t samples_count, uint16_t silence_threshold, uint32_t silence_samples_min)
 {
     constexpr uint32_t BATCH_SIZE = CD_DATA_SIZE_SAMPLES * 1024;
-    constexpr uint32_t SYNC_SIZE_SAMPLES = sizeof(CD_DATA_SYNC) / CD_SAMPLE_SIZE;
 
     std::vector<uint32_t> samples(BATCH_SIZE);
     std::vector<State> state(BATCH_SIZE);
@@ -590,33 +580,12 @@ void analyze_scram_samples(std::vector<std::vector<std::pair<int32_t, int32_t>>>
             for(; silence_level > magnitude; --silence_level)
                 silence_start[silence_level - 1] = position;
 
-            if(state[i] == State::ERROR_SKIP || state[i] == State::ERROR_C2)
-                sync_search = 0;
-            else if(sync_search < SYNC_SIZE_SAMPLES)
-                sync_search = samples[i] == ((uint32_t *)CD_DATA_SYNC)[sync_search] ? sync_search + 1 : 0;
-            else
+            if(sync_search_update(sync_search, samples[i], state[i]))
             {
                 MSF msf;
                 Scrambler::process((uint8_t *)&msf, (uint8_t *)&samples[i], sizeof(CD_DATA_SYNC), sizeof(msf));
 
-                SyncRecord record{ BCDMSF_to_LBA(msf), 1, sample_offset_a2r(position - SYNC_SIZE_SAMPLES) };
-
-                // a sector that continues the address flow of the last record extends it
-                bool extend = false;
-                if(!sync_records.empty())
-                {
-                    auto &b = sync_records.back();
-
-                    uint32_t offset_diff = record.sample_offset - b.sample_offset;
-                    int32_t range_diff = record.lba - b.lba;
-                    extend = range_diff * CD_DATA_SIZE_SAMPLES == offset_diff;
-                    if(extend)
-                        b.count = range_diff + 1;
-                }
-                if(!extend)
-                    sync_records.push_back(record);
-
-                sync_search = 0;
+                sync_records_add(sync_records, msf, position);
             }
         }
     }
@@ -1185,8 +1154,7 @@ BleemSector bleem_classify_sector(int32_t lba, std::fstream &scm_fs, std::fstrea
 
     Scrambler::process(data.data(), data.data(), 0, data.size());
     const auto &sector = *(const Sector *)data.data();
-    bool valid = !memcmp(sector.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC)) && sector.header.mode == 2 && !(sector.mode2.xa.sub_header.submode & (uint8_t)CDXAMode::FORM2)
-              && EDC().update((const uint8_t *)&sector.mode2.xa.sub_header, offsetof(Sector, mode2.xa.form1.edc) - offsetof(Sector, mode2.xa.sub_header)).final() == sector.mode2.xa.form1.edc;
+    bool valid = !memcmp(sector.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC)) && sector.header.mode == 2 && !(sector.mode2.xa.sub_header.submode & (uint8_t)CDXAMode::FORM2) && edc_valid(sector);
 
     return valid ? BleemSector::READABLE : BleemSector::UNREADABLE;
 }

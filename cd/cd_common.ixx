@@ -593,6 +593,61 @@ export std::vector<State> c2_to_state(const uint8_t *c2_data, State state_defaul
 }
 
 
+// run of consecutive data sectors
+export struct SyncRecord
+{
+    int32_t lba;
+    uint32_t count;
+    int32_t sample_offset;
+};
+
+
+constexpr uint32_t SYNC_SIZE_SAMPLES = sizeof(CD_DATA_SYNC) / CD_SAMPLE_SIZE;
+
+
+// advances the sync search by one scrambled sample, returns true when the sample is the sector header that follows a complete error free sync
+export inline bool sync_search_update(uint32_t &sync_search, uint32_t sample, State state)
+{
+    bool header = false;
+
+    if(state == State::ERROR_SKIP || state == State::ERROR_C2)
+        sync_search = 0;
+    else if(sync_search < SYNC_SIZE_SAMPLES)
+        sync_search = sample == ((uint32_t *)CD_DATA_SYNC)[sync_search] ? sync_search + 1 : 0;
+    else
+    {
+        header = true;
+        sync_search = 0;
+    }
+
+    return header;
+}
+
+
+// adds a sector by its address and the scram sample index of its header, a sector that continues the address flow of the last record extends it
+export inline void sync_records_add(std::vector<SyncRecord> &records, MSF address, uint32_t position)
+{
+    SyncRecord record;
+    record.lba = BCDMSF_to_LBA(address);
+    record.count = 1;
+    record.sample_offset = sample_offset_a2r(position - SYNC_SIZE_SAMPLES);
+
+    bool extend = false;
+    if(!records.empty())
+    {
+        auto &b = records.back();
+
+        uint32_t offset_diff = record.sample_offset - b.sample_offset;
+        int32_t range_diff = record.lba - b.lba;
+        extend = range_diff * CD_DATA_SIZE_SAMPLES == offset_diff;
+        if(extend)
+            b.count = range_diff + 1;
+    }
+    if(!extend)
+        records.push_back(record);
+}
+
+
 export std::optional<int32_t> sector_offset_by_sync(std::span<uint8_t> data, int32_t lba)
 {
     std::optional<int32_t> offset;

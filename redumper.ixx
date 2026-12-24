@@ -20,6 +20,7 @@ import cd.dump;
 import cd.dump_extra;
 import cd.fix_msf;
 import cd.protection;
+import cd.repair;
 import cd.scrambler;
 import cd.split;
 import cd.spiral;
@@ -141,6 +142,8 @@ const std::map<std::string, Command> COMMANDS{
     { "spiral::refine",         { false, false, false, true, false, redumper_spiral_refine }        },
     { "dump::extra",            { true, true, true, true, false, redumper_dump_extra }              },
     { "refine",                 { true, true, true, true, false, redumper_refine }                  },
+    { "repair",                 { false, false, false, true, false, redumper_repair }               },
+    { "repair::reset",          { false, false, false, true, false, redumper_repair_reset }         },
     { "dvdkey",                 { true, true, true, false, false, redumper_dvdkey }                 },
     { "bdkey",                  { true, true, true, false, false, redumper_bdkey }                  },
     { "eject",                  { true, false, false, false, false, redumper_eject }                },

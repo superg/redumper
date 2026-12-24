@@ -232,7 +232,7 @@ static const std::vector<DriveConfig> DRIVE_DATABASE =
     { "PLEXTOR" , "CD-R PX-W1210A"   , ""    , "", "", +687, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-W1210S"   , ""    , "", "", +686, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-W124TS"   , ""    , "", "", +943, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // TODO: measure, D8 with subcode may read one sample earlier
-    { "PLEXTOR" , "CD-R PX-W1610A"   , ""    , "", "", +687, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
+    { "PLEXTOR" , "CD-R PX-W1610A"   , "1.05", "", "", +687, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-W2410A"   , "1.04", "", "", +686, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // CHECKED, D8 with subcode reads one sector earlier than without
     { "PLEXTOR" , "CD-R PX-W4220T"   , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  },
     { "PLEXTOR" , "CD-R PX-W8220T"   , ""    , "", "", +355, 294,  -75, ReadMethod::D8, SectorOrder::DATA_SUB   , Type::PLEXTOR  }, // TODO: measure, D8 with subcode may read one sample earlier

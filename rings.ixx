@@ -13,6 +13,7 @@ import cd.cd;
 import cd.cdrom;
 import cd.common;
 import cd.dreamcast;
+import cd.protection;
 import cd.scrambler;
 import cd.subcode;
 import cd.toc;
@@ -25,7 +26,6 @@ import scsi.cmd;
 import scsi.sptd;
 import utils.logger;
 import utils.misc;
-import utils.win32;
 
 
 
@@ -145,119 +145,24 @@ export int redumper_rings(Context &ctx, Options &options)
                 LOG("dreamcast: GD-ROM detected");
             }
 
-            iso9660::PrimaryVolumeDescriptor pvd;
-            if(iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)pvd, data_reader.get(), iso9660::VolumeDescriptorType::PRIMARY))
+            if(auto ring = detect_ring(data_reader.get(), area_map); ring)
             {
-                auto volume_identifier = iso9660::identifier_to_string(pvd.volume_identifier);
-
-                // Datel V2 (Crazy Taxi based)
-                if(volume_identifier == "CRAZY_TAXI")
+                std::vector<std::pair<int32_t, int32_t>> sample_ranges;
+                for(uint32_t j = 0; j < ring->ranges.size(); ++j)
                 {
-                    for(uint32_t i = 0; i + 1 < area_map.size(); ++i)
-                    {
-                        if(area_map[i].type != iso9660::Area::Type::DIRECTORY_EXTENT || area_map[i + 1].type != iso9660::Area::Type::FILE_EXTENT)
-                            continue;
+                    auto const &r = ring->ranges[j];
 
-                        int32_t lba_start = area_map[i].lba + scale_up(area_map[i].size, FORM1_DATA_SIZE);
-                        int32_t lba_end = area_map[i + 1].lba;
-                        if(lba_start < lba_end)
-                        {
-                            int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, lba_start);
-                            int32_t sample_end = find_sample_offset(*ctx.sptd, ctx.drive_config, lba_end);
+                    int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, r.first);
 
-                            int32_t directory_offset = sample_start - lba_to_sample(lba_start, 0);
-                            int32_t file_offset = sample_end - lba_to_sample(lba_end, 0);
+                    // make sure not to read past the end of the disc
+                    int32_t sample_end = lba_to_sample(r.second + OVERREAD_COUNT, 0);
+                    if(!ring->open_end || j + 1 < ring->ranges.size())
+                        sample_end = find_sample_offset(*ctx.sptd, ctx.drive_config, r.second);
 
-                            std::string offset_message;
-                            if(directory_offset != file_offset)
-                                offset_message = std::format(", offset: {:+}", file_offset);
-
-                            LOG("protection: PS2/Datel Ring, range: {}-{}{}", lba_start, lba_end, offset_message);
-                            ctx.protection.emplace_back(sample_start, sample_end);
-
-                            break;
-                        }
-                    }
+                    sample_ranges.emplace_back(sample_start, sample_end);
                 }
-                // Codebreaker
-                else if(volume_identifier == "CODEBREAKER" || volume_identifier == "ZONEFREE_DVD")
-                {
-                    auto path_table_m_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::PATH_TABLE_M; });
-                    auto zero_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == "/0.BIN"; });
-                    auto z_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == "/Z.BIN"; });
-                    auto volume_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::VOLUME_END_MARKER; });
 
-                    if(path_table_m_it != area_map.end() && zero_it != area_map.end() && z_it != area_map.end() && volume_end_it != area_map.end())
-                    {
-                        int32_t lba1_start = path_table_m_it->lba + scale_up(path_table_m_it->size, FORM1_DATA_SIZE);
-                        int32_t lba1_end = zero_it->lba;
-                        int32_t sample1_start = find_sample_offset(*ctx.sptd, ctx.drive_config, lba1_start);
-                        int32_t sample1_end = find_sample_offset(*ctx.sptd, ctx.drive_config, lba1_end);
-
-                        int32_t lba2_start = z_it->lba + scale_up(z_it->size, FORM1_DATA_SIZE);
-                        int32_t sample2_start = find_sample_offset(*ctx.sptd, ctx.drive_config, lba2_start);
-
-                        // make sure not to read past the end of the disc
-                        int32_t sample2_end = lba_to_sample(volume_end_it->lba + OVERREAD_COUNT, 0);
-
-                        LOG("protection: PS2/CodeBreaker Ring, range: {}-{}:{}-{}", lba1_start, lba1_end, lba2_start, volume_end_it->lba);
-                        ctx.protection.emplace_back(sample1_start, sample1_end);
-                        ctx.protection.emplace_back(sample2_start, sample2_end);
-
-                        break;
-                    }
-                }
-                // Datel EXE Ring
-                else if(volume_identifier == "PSPGAMESHARK")
-                {
-                    auto setup_exe_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == "/SETUP.EXE"; });
-                    auto ico_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == "/SHARKLOGOS.ICO"; });
-
-                    if(setup_exe_it != area_map.end() && ico_it != area_map.end())
-                    {
-                        std::vector<uint8_t> data(FORM1_DATA_SIZE);
-                        if(data_reader->read(data.data(), setup_exe_it->lba, 1) == 1)
-                        {
-                            uint64_t exe_size = get_pe_executable_extent(data);
-                            if(exe_size)
-                            {
-                                int32_t lba_start = setup_exe_it->lba + scale_up(exe_size, FORM1_DATA_SIZE);
-                                int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, lba_start);
-                                int32_t sample_end = find_sample_offset(*ctx.sptd, ctx.drive_config, ico_it->lba);
-
-                                LOG("protection: PC/Datel EXE Ring, range: {}-{}", lba_start, ico_it->lba);
-                                ctx.protection.emplace_back(sample_start, sample_end);
-
-                                break;
-                            }
-                        }
-                    }
-                }
-                // Blaze (Wild Wild Racing based)
-                else if(volume_identifier.empty())
-                {
-                    auto movies_it =
-                        std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == "/MOVIES/CREDITS1.PSS"; });
-                    auto exe_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == "/SLES_500.09"; });
-
-                    if(exe_it != area_map.end() && movies_it != area_map.end())
-                    {
-                        int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, movies_it->lba);
-                        int32_t sample_end = find_sample_offset(*ctx.sptd, ctx.drive_config, exe_it->lba);
-
-                        int32_t movies_offset = sample_start - lba_to_sample(movies_it->lba, 0);
-                        int32_t exe_offset = sample_end - lba_to_sample(exe_it->lba, 0);
-
-                        std::string offset_message;
-                        if(movies_offset != exe_offset)
-                            offset_message = std::format(", offset: {:+}", exe_offset);
-
-                        LOG("protection: PS2/WWR Ring, range: {}-{}{}", movies_it->lba, exe_it->lba, offset_message);
-                        ctx.protection.emplace_back(sample_start, sample_end);
-
-                        break;
-                    }
-                }
+                LOG("protection: {}", ring_protect(ctx, *ring, sample_ranges));
             }
         }
     }

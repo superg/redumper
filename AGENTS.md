@@ -59,6 +59,7 @@ The separate Ponytail section below preserves the complete [upstream AGENTS.md](
 - Ring protection signatures live only in `detect_ring` in `cd/protection.ixx`, which turns a filesystem into LBA ranges. `rings` locates those ranges on the drive before a dump, and `protection` locates them in the image, always and by the signature alone, without looking at the state. Both store them through `ring_protect`, and `ctx.protection` is all a detected ring leaves behind. Offset shift correction stays with its option.
 - A ring is the glue between two disc parts, an inner part copied from a retail game and an outer part with custom code. Align a ring range to filesystem boundaries such as a file start or a file end, and extend it to them when no meaningful file content is lost.
 - A ring range end that cannot be located is marked open in `Ring` and takes its nominal position on the drive and the track write offset in the image.
+- The old Datel protection range runs from the first to the last C2 sector of its scan window, with any number of sectors without C2 errors in between. It goes by the state only and never by the sync or content of the zone, which depend on the drive.
 - `protection` takes the start of a ring range from the sectors before it, because a dump made with rings detection skips the first ring sector.
 - Do not add or expand SpiralDrive tests at this stage unless explicitly requested.
 - Always explicitly set the drive to 4× speed before any test or diagnostic on CD media. Do not limit the speed for DVD and BD media.

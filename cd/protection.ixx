@@ -1,5 +1,6 @@
 module;
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -16,6 +17,7 @@ export module cd.protection;
 import cd.cd;
 import cd.cdrom;
 import cd.common;
+import cd.scrambler;
 import cd.subcode;
 import cd.toc;
 import common;
@@ -409,6 +411,94 @@ std::string detect_safedisc(Context &ctx, const TOC &toc, std::fstream &fs_scram
 }
 
 
+std::string detect_discguard(Context &ctx, const TOC &toc, const std::vector<ChannelQ> &subq, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
+{
+    const int32_t DISCGUARD_LBA_START = 300; // semi-weak sectors begin at 299
+    const int32_t DISCGUARD_LBA_END = 371;   // semi-weak sectors end at 1197 (inclusive)
+
+    std::string protection;
+
+    // single session with at least one track
+    if(toc.sessions.size() != 1 || toc.sessions.front().tracks.size() < 2)
+        return protection;
+
+    // track 1 is mode 2 data
+    if(!(toc.sessions.front().tracks[0].control & (uint8_t)ChannelQ::Control::DATA))
+        return protection;
+
+    int32_t track1_start = toc.sessions.front().tracks[0].lba_start;
+    int32_t track1_end = std::min(toc.sessions.front().tracks[1].lba_start, (int32_t)sectors_count + LBA_START);
+
+    // subchannel covers the track and the Q MSF range below
+    if((int32_t)subq.size() + LBA_START < std::max(track1_end, 751))
+        return protection;
+
+    // subQ has index 02 from LBA 450-525
+    uint32_t index2_matches = 0;
+    for(int32_t lba = 450; lba <= 525; ++lba)
+    {
+        auto &Q = subq[lba - LBA_START];
+        if(Q.adr == 1 && bcd_decode(Q.mode1.tno) == toc.sessions.front().tracks[0].track_number && bcd_decode(Q.mode1.point_index) == 2)
+            ++index2_matches;
+    }
+    if(index2_matches * 2 < 525 - 450 + 1)
+        return protection;
+
+    // Q MSF seconds are set to 29 in LBA 675-750
+    uint32_t msf_matches = 0;
+    for(int32_t lba = 675; lba <= 750; ++lba)
+    {
+        auto &Q = subq[lba - LBA_START];
+        if(Q.adr == 1 && Q.mode1.msf.s == 0x29)
+            ++msf_matches;
+    }
+    if(msf_matches * 2 < 750 - 675 + 1)
+        return protection;
+
+    auto write_offset = track_offset_by_sync(track1_start, track1_end, fs_state, fs_scram);
+    if(!write_offset)
+        return protection;
+
+    // LBA 299 must be form 2 with zeroed user data before descrambling
+    const int32_t DISCGUARD_LBA_CHECK = 299;
+    std::vector<uint8_t> sector(CD_DATA_SIZE);
+    read_entry(fs_scram, sector.data(), CD_DATA_SIZE, DISCGUARD_LBA_CHECK - LBA_START, 1, -*write_offset * CD_SAMPLE_SIZE, 0);
+
+    Sector &s = *(Sector *)sector.data();
+    if(!is_zeroed(s.mode2.xa.form2.user_data, sizeof(s.mode2.xa.form2.user_data)))
+        return protection;
+
+    int32_t lba_check = DISCGUARD_LBA_CHECK;
+    Scrambler scrambler;
+    if(!scrambler.descramble(sector.data(), &lba_check))
+        return protection;
+
+    const uint8_t DISCGUARD_FORM2_SUBHEADER[] = { 0x00, 0x00, (uint8_t)CDXAMode::FORM2, 0x00 };
+    if(s.header.mode != 2 || memcmp(&s.mode2.xa.sub_header, DISCGUARD_FORM2_SUBHEADER, sizeof(DISCGUARD_FORM2_SUBHEADER)) != 0
+        || memcmp(&s.mode2.xa.sub_header_copy, DISCGUARD_FORM2_SUBHEADER, sizeof(DISCGUARD_FORM2_SUBHEADER)) != 0)
+        return protection;
+
+    uint32_t c2_sectors = 0;
+
+    for(int32_t lba = DISCGUARD_LBA_START; lba < DISCGUARD_LBA_END; ++lba)
+    {
+        std::vector<State> state(CD_DATA_SIZE_SAMPLES);
+        read_entry(fs_state, (uint8_t *)state.data(), CD_DATA_SIZE_SAMPLES, lba - LBA_START, 1, -*write_offset, (uint8_t)State::ERROR_SKIP);
+
+        if(std::any_of(state.begin(), state.end(), [](State s) { return s == State::ERROR_C2; }))
+            ++c2_sectors;
+    }
+
+    protection = std::format("DiscGuard, C2: {}", c2_sectors);
+
+    // weak sectors are mastered with the same content on every disc, whole range is protected
+    ctx.protection.emplace_back(lba_to_sample(DISCGUARD_LBA_START, *write_offset), lba_to_sample(DISCGUARD_LBA_END, *write_offset));
+    ctx.discguard = std::pair(DISCGUARD_LBA_START, DISCGUARD_LBA_END);
+
+    return protection;
+}
+
+
 std::string detect_datel_faketoc(Context &ctx, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
 {
     std::string protection;
@@ -521,6 +611,15 @@ export int redumper_protection(Context &ctx, Options &options)
     if(!fs_state.is_open())
         throw_line("unable to open file ({})", image_prefix + ".state");
 
+    std::vector<ChannelQ> subq;
+    if(std::filesystem::exists(image_prefix + ".subcode"))
+    {
+        std::vector<ChannelP> subp;
+        subcode_load_subpq(subp, subq, image_prefix + ".subcode");
+        if(!subcode_correct_subq(subq.data(), subq.size()))
+            subq.clear();
+    }
+
     auto sectors_count = (uint32_t)(std::filesystem::file_size(image_prefix + ".state") / CD_DATA_SIZE_SAMPLES);
 
     std::vector<std::string> protections;
@@ -540,6 +639,10 @@ export int redumper_protection(Context &ctx, Options &options)
         auto safedisc = detect_safedisc(ctx, toc, fs_scram, fs_state, sectors_count, options);
         if(!safedisc.empty())
             protections.push_back(safedisc);
+
+        auto discguard = detect_discguard(ctx, toc, subq, fs_scram, fs_state, sectors_count, options);
+        if(!discguard.empty())
+            protections.push_back(discguard);
     }
     // Datel detected
     else

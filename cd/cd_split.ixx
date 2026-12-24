@@ -35,6 +35,7 @@ import common;
 import filesystem.iso9660;
 import hash;
 import hash.sha1;
+import interval_set;
 import options;
 import range;
 import readers.image_scram_reader;
@@ -304,6 +305,7 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
 {
     Scrambler scrambler;
     std::vector<uint8_t> sector(CD_DATA_SIZE);
+    std::vector<uint8_t> sector_read(CD_DATA_SIZE);
     std::vector<State> state(CD_DATA_SIZE_SAMPLES);
 
     // discs with offset shift usually have some corruption in a couple of transitional sectors preventing normal descramble detection,
@@ -344,6 +346,7 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
             ROMEntry rom_entry(track_name);
 
             std::vector<std::pair<int32_t, int32_t>> descramble_errors;
+            IntervalSet<int32_t> discguard_repairs;
 
             auto lba_end = iso9660_trim_if_needed(ctx, t, scm_fs, offset_manager, options);
 
@@ -371,11 +374,36 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
                     // data
                     if(data_track)
                     {
+                        // generate DiscGuard sectors (different drives can return non-deterministic errors for weak sectors)
+                        bool discguard_sector = ctx.discguard && lba >= ctx.discguard->first && lba < ctx.discguard->second;
+
                         Sector &s = *(Sector *)sector.data();
+
+                        if(discguard_sector)
+                        {
+                            read_entry(scm_fs, sector.data(), CD_DATA_SIZE, lba - LBA_START, 1, -offset_manager->getOffset(lba) * CD_SAMPLE_SIZE, 0);
+                            sector_read = sector;
+
+                            memset(s.mode2.xa.form2.user_data, 0x00, sizeof(s.mode2.xa.form2.user_data));
+                            scrambler.process(sector.data(), sector.data(), 0, sector.size());
+
+                            s.mode2.xa.sub_header = { 0x00, 0x00, (uint8_t)CDXAMode::FORM2, 0x00 };
+                            s.mode2.xa.sub_header_copy = s.mode2.xa.sub_header;
+                        }
+                        else
+                            memset(s.mode2.user_data, optional_track(t.track_number) ? 0x00 : options.skip_fill, sizeof(s.mode2.user_data));
+
                         memcpy(s.sync, CD_DATA_SYNC, sizeof(CD_DATA_SYNC));
                         s.header.address = LBA_to_BCDMSF(lba);
                         s.header.mode = t.data_mode;
-                        memset(s.mode2.user_data, optional_track(t.track_number) ? 0x00 : options.skip_fill, sizeof(s.mode2.user_data));
+
+                        // compare for printing repaired sectors
+                        if(discguard_sector)
+                        {
+                            scrambler.process(sector_read.data(), sector_read.data(), 0, sector_read.size());
+                            if(sector_read != sector)
+                                discguard_repairs.add(lba);
+                        }
                     }
                     // audio
                     else
@@ -432,6 +460,14 @@ void write_tracks(Context &ctx, const TOC &toc, std::fstream &scm_fs, std::fstre
 
                 // DEBUG
                 //                LOG("debug: scram offset: {:08X}", debug_get_scram_offset(d.first, write_offset));
+            }
+
+            for(auto const &d : discguard_repairs.ranges())
+            {
+                if(d.second - d.first == 1)
+                    LOG("DiscGuard sector repaired (LBA: {})", d.first);
+                else
+                    LOG("DiscGuard sectors repaired (LBA: [{} .. {}])", d.first, d.second - 1);
             }
 
             if(lilo)

@@ -178,6 +178,7 @@ target_sources(redumper
     "scsi/cmd.ixx"
     "scsi/mmc.ixx"
     "scsi/sptd.ixx"
+    "systems/discguard.ixx"
     "systems/securom.ixx"
     "systems/s_cdrom.ixx"
     "systems/s_high_sierra.ixx"

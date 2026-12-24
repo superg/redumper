@@ -116,7 +116,8 @@ DataAnalysis analyze_data_sectors(std::fstream &scm_fs, std::fstream &state_fs, 
         {
             auto sample = (const uint8_t *)&samples[i];
 
-            if(sync_search_update(sync_search, samples[i], state[i]))
+            // a sector cut off by the end of the file is not a data sector
+            if(sync_search_update(sync_search, samples[i], state[i]) && offset + i - HEADER_SAMPLE + CD_DATA_SIZE_SAMPLES <= samples_count)
             {
                 Sector::Header header;
                 Scrambler::process((uint8_t *)&header, sample, HEADER_SAMPLE * CD_SAMPLE_SIZE, sizeof(header));

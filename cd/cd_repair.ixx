@@ -238,10 +238,17 @@ std::vector<uint8_t> sector_modes(const std::vector<ModeRun> &modes, int32_t ind
 }
 
 
-// one subheader copy is enough, a form 2 sector taken for form 1 gets corrected into a different sector
-bool sector_form2(const Sector &sector)
+// one subheader copy is enough, a form 2 sector taken for form 1 gets corrected into a different sector,
+// an erroneous copy has no say next to an error free one
+bool sector_form2(const Sector &sector, bool erroneous, bool erroneous_copy)
 {
-    return (sector.mode2.xa.sub_header.submode | sector.mode2.xa.sub_header_copy.submode) & (uint8_t)CDXAMode::FORM2;
+    uint8_t submode = 0;
+    if(!erroneous || erroneous_copy)
+        submode |= sector.mode2.xa.sub_header.submode;
+    if(!erroneous_copy || erroneous)
+        submode |= sector.mode2.xa.sub_header_copy.submode;
+
+    return submode & (uint8_t)CDXAMode::FORM2;
 }
 
 
@@ -258,7 +265,7 @@ bool sector_correct(Sector &sector, std::span<const uint8_t, CD_DATA_SIZE> erasu
     for(uint32_t i = 0; i < modes.size() && !corrected; ++i)
     {
         uint8_t mode = modes[i];
-        if(mode != 1 && mode != 2 || mode == 2 && sector_form2(sector))
+        if(mode != 1 && mode != 2 || mode == 2 && sector_form2(sector, subheader.front(), subheader.back()))
             continue;
 
         // mode 2 form 1 parity covers a zeroed header, the non-compliant one covers the header like mode 1
@@ -269,7 +276,7 @@ bool sector_correct(Sector &sector, std::span<const uint8_t, CD_DATA_SIZE> erasu
             s.header.mode = mode;
 
             bool zero_address = mode == 2 && !attempt;
-            if(ecc_correct(s, erasures, zero_address) && !(mode == 2 && sector_form2(s)) && edc_valid(s) && (mode == 1 || edc_stored(s) || zeroed_allowed))
+            if(ecc_correct(s, erasures, zero_address) && !(mode == 2 && sector_form2(s, false, false)) && edc_valid(s) && (mode == 1 || edc_stored(s) || zeroed_allowed))
             {
                 sector = s;
                 corrected = true;
@@ -373,8 +380,10 @@ void repair_sector(RepairStatistics &statistics, std::fstream &scm_fs, std::fstr
         if(known_fields)
             ++statistics.known_fields;
 
-        // form 2 only by an error free subheader, the subheader of an unreadable sector is noise
-        bool form2 = sector_form2(sector) && !state_error(state[SUBHEADER_SAMPLE]) && !state_error(state[SUBHEADER_SAMPLE + 1]);
+        // form 2 only by an error free subheader copy, the subheader of an unreadable sector is noise
+        bool erroneous = state_error(state[SUBHEADER_SAMPLE]);
+        bool erroneous_copy = state_error(state[SUBHEADER_SAMPLE + 1]);
+        bool form2 = sector_form2(sector, erroneous, erroneous_copy) && !(erroneous && erroneous_copy);
         if(modes.size() == 1 && (modes.front() == 0 || modes.front() == 2 && form2))
         {
             ++statistics.no_ecc;

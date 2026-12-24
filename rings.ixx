@@ -152,7 +152,9 @@ export int redumper_rings(Context &ctx, Options &options)
                 {
                     auto const &r = ring->ranges[j];
 
-                    int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, r.first);
+                    int32_t sample_start = lba_to_sample(r.first, 0);
+                    if(!ring->open_start || j)
+                        sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, r.first);
 
                     // make sure not to read past the end of the disc
                     int32_t sample_end = lba_to_sample(r.second + OVERREAD_COUNT, 0);

@@ -40,6 +40,8 @@ export struct Ring
     std::string name;
     // LBA [start, end)
     std::vector<std::pair<int32_t, int32_t>> ranges;
+    // the first range starts inside unreadable sectors and the sector at its start cannot be located
+    bool open_start;
     // the last range runs to the end of the disc and the sector at its end cannot be located
     bool open_end;
 };
@@ -63,6 +65,7 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
     auto volume_identifier = iso9660::identifier_to_string(pvd.volume_identifier);
 
     Ring r;
+    r.open_start = false;
     r.open_end = false;
 
     // Datel V2 (Crazy Taxi based)
@@ -119,6 +122,19 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
             }
         }
     }
+    // Datel DVD Region X, the ring is inside a dummy file that starts in the unreadable sectors of the older Datel protection
+    else if(volume_identifier == "DVDREGIONX")
+    {
+        auto big_it = find_file_extent(area_map, "/BIG.DAT");
+
+        if(big_it != area_map.end())
+        {
+            r.name = "PS2/Datel BIG.DAT Ring";
+            int32_t lba_end = big_it->lba + scale_up(big_it->size, FORM1_DATA_SIZE);
+            r.ranges.emplace_back(big_it->lba, lba_end);
+            r.open_start = true;
+        }
+    }
     // Blaze (Wild Wild Racing based)
     else if(volume_identifier.empty())
     {
@@ -152,8 +168,8 @@ export std::string ring_protect(Context &ctx, const Ring &ring, std::span<const 
 
         ranges_message += std::format("{}{}-{}", i ? ":" : "", r.first, r.second);
 
-        // the end of an open range is not located and has no offset
-        if(!ring.open_end || i + 1 < ring.ranges.size())
+        // an open range is not located at one of its ends and has no offset
+        if((!ring.open_start || i) && (!ring.open_end || i + 1 < ring.ranges.size()))
         {
             int32_t offset_start = s.first - lba_to_sample(r.first, 0);
             int32_t offset_end = s.second - lba_to_sample(r.second, 0);
@@ -207,8 +223,12 @@ std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, s
 
         // the first ring sector is skipped in a dump made with rings detection, the sectors before it give its position
         constexpr int32_t SECTORS_BEFORE = 4;
-        auto offset_start = track_offset_by_sync(r.first - SECTORS_BEFORE, r.first, fs_state, fs_scram);
-        int32_t sample_start = lba_to_sample(r.first, offset_start ? *offset_start : *write_offset);
+        int32_t sample_start = lba_to_sample(r.first, *write_offset);
+        if(!ring->open_start || i)
+        {
+            auto offset_start = track_offset_by_sync(r.first - SECTORS_BEFORE, r.first, fs_state, fs_scram);
+            sample_start = lba_to_sample(r.first, offset_start ? *offset_start : *write_offset);
+        }
 
         int32_t sample_end = lba_to_sample(r.second + OVERREAD_COUNT, 0);
         if(!ring->open_end || i + 1 < ring->ranges.size())

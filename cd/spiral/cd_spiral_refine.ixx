@@ -434,6 +434,23 @@ bool bleem_disc(const std::vector<SpiralTOCEntries> &sessions)
 }
 
 
+// addresses that agree again with the frame count of an earlier stretch show that no frame was added or lost in between, so the jumps in
+// between are recorded on the disc, whatever their size, and their stretches continue by count
+void merge_counted_segments(std::vector<std::pair<int32_t, int32_t>> &segments)
+{
+    for(size_t i = 0; i + 1 < segments.size(); ++i)
+    {
+        int32_t zero_index = segments[i].first - segments[i].second;
+
+        size_t last = segments.size() - 1;
+        while(last > i && segments[last].first - segments[last].second != zero_index)
+            --last;
+
+        segments.erase(segments.begin() + i + 1, segments.begin() + last + 1);
+    }
+}
+
+
 // for a disc that repeats address ranges along the spiral, a stretch whose addresses leave the counted position is placed right after the previous one
 void rebase_segments(std::vector<std::pair<int32_t, int32_t>> &segments)
 {
@@ -500,6 +517,9 @@ export int redumper_spiral_refine(Context &, Options &options)
     bool bleem = bleem_disc(sessions);
     if(bleem)
         LOG("bleem! disc detected");
+    // a bleem! disc resumes after its holes at a slightly different count every time, so an exact agreement proves nothing without the option
+    if(options.spiraldrive_positional)
+        merge_counted_segments(segments);
     if(bleem || options.spiraldrive_positional)
         rebase_segments(segments);
 

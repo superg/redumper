@@ -48,6 +48,8 @@ export struct Ring
     bool open_end;
     // nothing but rings and filler follows the filesystem, the track ends at the volume end
     bool trim;
+    // the data tracks of the sessions before the filesystem are filler with rings and no filesystem, never combined with an open start
+    bool tracks_before;
 };
 
 
@@ -72,6 +74,7 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
     r.open_start = false;
     r.open_end = false;
     r.trim = false;
+    r.tracks_before = false;
 
     // Datel V2 (Crazy Taxi based)
     if(volume_identifier == "CRAZY_TAXI")
@@ -163,6 +166,19 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
             }
         }
     }
+    // CodeBreaker for Dreamcast (DC-X based), the rings are in the filler of the dummy file and in the data track of the first session, where nothing marks them
+    else if(volume_identifier == "CDROM")
+    {
+        auto dummy_it = find_file_extent(area_map, "/DUMMY.BIM");
+        auto boot_it = find_file_extent(area_map, "/PELICAN.BIN");
+
+        if(dummy_it != area_map.end() && boot_it != area_map.end())
+        {
+            r.name = "DC/CodeBreaker Ring";
+            r.ranges.emplace_back(dummy_it->lba, dummy_it->lba + scale_up(dummy_it->size, FORM1_DATA_SIZE));
+            r.tracks_before = true;
+        }
+    }
     // Blaze (Wild Wild Racing based)
     else if(volume_identifier.empty())
     {
@@ -205,6 +221,29 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
         ring = r;
 
     return ring;
+}
+
+
+// the LBA ranges of the filler tracks, a filler track keeps its first sector, which gives the track mode and the position of the range on any drive
+export std::vector<std::pair<int32_t, int32_t>> ring_tracks_before(const TOC &toc, uint32_t session_number)
+{
+    std::vector<std::pair<int32_t, int32_t>> ranges;
+
+    for(auto const &s : toc.sessions)
+    {
+        if(s.session_number >= session_number)
+            continue;
+
+        for(uint32_t i = 0; i + 1 < s.tracks.size(); ++i)
+        {
+            auto const &t = s.tracks[i];
+
+            if(t.control & (uint8_t)ChannelQ::Control::DATA && t.track_number != bcd_decode(CD_LEADOUT_TRACK_NUMBER) && !t.indices.empty() && t.indices.front() + 1 < s.tracks[i + 1].lba_start)
+                ranges.emplace_back(t.indices.front() + 1, s.tracks[i + 1].lba_start);
+        }
+    }
+
+    return ranges;
 }
 
 
@@ -258,27 +297,17 @@ export std::string ring_protect(Context &ctx, const Ring &ring, std::span<const 
 }
 
 
-std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
+// rings of one data track, found by its filesystem and located in the image
+std::string detect_track_rings(Context &ctx, const TOC &toc, uint32_t session_number, int32_t track_start, int32_t track_end, std::fstream &fs_scram, std::fstream &fs_state)
 {
     std::string protection;
 
-    // single session with at least one track
-    if(toc.sessions.size() != 1 || toc.sessions.front().tracks.size() < 2)
-        return protection;
-
-    // first track is data
-    if(!(toc.sessions.front().tracks[0].control & (uint8_t)ChannelQ::Control::DATA))
-        return protection;
-
-    int32_t track1_start = toc.sessions.front().tracks[0].lba_start;
-    int32_t track1_end = std::min(toc.sessions.front().tracks[1].lba_start, (int32_t)sectors_count + LBA_START);
-
-    auto write_offset = track_offset_by_sync(track1_start, track1_end, fs_state, fs_scram);
+    auto write_offset = track_offset_by_sync(track_start, track_end, fs_state, fs_scram);
     if(!write_offset)
         return protection;
 
-    uint32_t file_offset = (track1_start - LBA_START) * CD_DATA_SIZE + *write_offset * CD_SAMPLE_SIZE;
-    auto form1_reader = std::make_unique<Image_SCRAM_Reader>(fs_scram, file_offset, track1_end - track1_start);
+    uint32_t file_offset = (track_start - LBA_START) * CD_DATA_SIZE + *write_offset * CD_SAMPLE_SIZE;
+    auto form1_reader = std::make_unique<Image_SCRAM_Reader>(fs_scram, file_offset, track_end - track_start);
 
     // the area map throws on a logical block size that differs from the sector size
     iso9660::PrimaryVolumeDescriptor pvd;
@@ -286,12 +315,28 @@ std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, s
         || pvd.logical_block_size.lsb && pvd.logical_block_size.lsb != form1_reader->sectorSize())
         return protection;
 
-    auto ring = detect_ring(form1_reader.get(), iso9660::area_map(form1_reader.get(), track1_end - track1_start));
+    auto ring = detect_ring(form1_reader.get(), iso9660::area_map(form1_reader.get(), track_end - track_start));
     if(!ring)
         return protection;
 
     std::vector<std::pair<int32_t, int32_t>> sample_ranges;
-    for(uint32_t i = 0; i < ring->ranges.size(); ++i)
+
+    // shortcut: a filler track takes one offset for both of its ends, locate the end on its own when a disc shifts the offset inside a filler track
+    uint32_t filler_count = 0;
+    if(ring->tracks_before)
+    {
+        auto filler = ring_tracks_before(toc, session_number);
+        for(auto const &f : filler)
+        {
+            auto offset = track_offset_by_sync(f.first - 1, f.second, fs_state, fs_scram);
+            sample_ranges.emplace_back(lba_to_sample(f.first, offset ? *offset : *write_offset), lba_to_sample(f.second, offset ? *offset : *write_offset));
+        }
+
+        ring->ranges.insert(ring->ranges.begin(), filler.begin(), filler.end());
+        filler_count = (uint32_t)filler.size();
+    }
+
+    for(uint32_t i = filler_count; i < ring->ranges.size(); ++i)
     {
         auto const &r = ring->ranges[i];
 
@@ -307,7 +352,7 @@ std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, s
         int32_t sample_end = lba_to_sample(r.second + OVERREAD_COUNT, 0);
         if(!ring->open_end || i + 1 < ring->ranges.size())
         {
-            auto offset_end = track_offset_by_sync(r.second, track1_end, fs_state, fs_scram);
+            auto offset_end = track_offset_by_sync(r.second, track_end, fs_state, fs_scram);
             sample_end = lba_to_sample(r.second, offset_end ? *offset_end : *write_offset);
         }
 
@@ -315,6 +360,30 @@ std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, s
     }
 
     protection = ring_protect(ctx, *ring, sample_ranges);
+
+    return protection;
+}
+
+
+std::string detect_rings(Context &ctx, const TOC &toc, std::fstream &fs_scram, std::fstream &fs_state, uint32_t sectors_count, Options &options)
+{
+    std::string protection;
+
+    for(uint32_t i = 0; i < toc.sessions.size() && protection.empty(); ++i)
+    {
+        auto const &s = toc.sessions[i];
+
+        for(uint32_t j = 0; j + 1 < s.tracks.size() && protection.empty(); ++j)
+        {
+            auto const &t = s.tracks[j];
+
+            if(!(t.control & (uint8_t)ChannelQ::Control::DATA) || t.track_number == bcd_decode(CD_LEADOUT_TRACK_NUMBER) || t.indices.empty())
+                continue;
+
+            int32_t track_end = std::min(s.tracks[j + 1].lba_start, (int32_t)sectors_count + LBA_START);
+            protection = detect_track_rings(ctx, toc, s.session_number, t.indices.front(), track_end, fs_scram, fs_state);
+        }
+    }
 
     return protection;
 }

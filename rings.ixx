@@ -194,7 +194,23 @@ export int redumper_rings(Context &ctx, Options &options)
             if(auto ring = detect_ring(data_reader.get(), area_map); ring)
             {
                 std::vector<std::pair<int32_t, int32_t>> sample_ranges;
-                for(uint32_t j = 0; j < ring->ranges.size(); ++j)
+
+                // shortcut: a filler track takes one offset for both of its ends, locate the end on its own when a disc shifts the offset inside a filler track
+                uint32_t filler_count = 0;
+                if(ring->tracks_before)
+                {
+                    auto filler = ring_tracks_before(toc, s.session_number);
+                    for(auto const &f : filler)
+                    {
+                        int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, f.first);
+                        sample_ranges.emplace_back(sample_start, sample_start + lba_to_sample(f.second, 0) - lba_to_sample(f.first, 0));
+                    }
+
+                    ring->ranges.insert(ring->ranges.begin(), filler.begin(), filler.end());
+                    filler_count = (uint32_t)filler.size();
+                }
+
+                for(uint32_t j = filler_count; j < ring->ranges.size(); ++j)
                 {
                     auto const &r = ring->ranges[j];
 

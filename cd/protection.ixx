@@ -44,6 +44,8 @@ export struct Ring
     bool open_start;
     // the last range runs to the end of the disc and the sector at its end cannot be located
     bool open_end;
+    // nothing but rings and filler follows the filesystem, the track ends at the volume end
+    bool trim;
 };
 
 
@@ -67,6 +69,7 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
     Ring r;
     r.open_start = false;
     r.open_end = false;
+    r.trim = false;
 
     // Datel V2 (Crazy Taxi based)
     if(volume_identifier == "CRAZY_TAXI")
@@ -135,6 +138,29 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
             r.open_start = true;
         }
     }
+    // SwapMagic (Datel Action Replay based), the files of the original are listed but zeroed, the first ring is inside a dummy file as on Datel discs
+    // and the other rings are in the filler after the volume end, where nothing marks them
+    else if(volume_identifier == "ACTIONREPLAY")
+    {
+        auto big_it = find_file_extent(area_map, "/BIG.DAT");
+        auto sio2_it = find_file_extent(area_map, "/SIO2.COD");
+        auto volume_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::VOLUME_END_MARKER; });
+        auto space_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::SPACE_END_MARKER; });
+
+        if(big_it != area_map.end() && sio2_it != area_map.end() && volume_end_it != area_map.end() && space_end_it != area_map.end())
+        {
+            std::vector<uint8_t> data(FORM1_DATA_SIZE);
+            if(data_reader->read(data.data(), sio2_it->lba, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; }))
+            {
+                r.name = "PS2/SwapMagic Ring";
+                r.ranges.emplace_back(big_it->lba, big_it->lba + scale_up(big_it->size, FORM1_DATA_SIZE));
+                r.ranges.emplace_back(volume_end_it->lba, space_end_it->lba);
+                r.open_start = true;
+                r.open_end = true;
+                r.trim = true;
+            }
+        }
+    }
     // Blaze (Wild Wild Racing based)
     else if(volume_identifier.empty())
     {
@@ -179,6 +205,9 @@ export std::string ring_protect(Context &ctx, const Ring &ring, std::span<const 
 
         ctx.protection.emplace_back(s.first, s.second);
     }
+
+    if(ring.trim)
+        ctx.protection_trim = true;
 
     return std::format("{}, range: {}{}", ring.name, ranges_message, offset_message);
 }

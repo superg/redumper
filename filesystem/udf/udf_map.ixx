@@ -34,7 +34,8 @@ export struct Area
         FILE_SET,
         FILE_ENTRY,
         DIRECTORY_EXTENT,
-        FILE_EXTENT
+        FILE_EXTENT,
+        UNREFERENCED
     };
 
     int32_t lba;
@@ -51,7 +52,8 @@ const std::map<Area::Type, std::string> AREA_TYPE_STRING = {
     { Area::Type::FILE_SET,            "FILE_SET"            },
     { Area::Type::FILE_ENTRY,          "FILE_ENTRY"          },
     { Area::Type::DIRECTORY_EXTENT,    "DIRECTORY_EXTENT"    },
-    { Area::Type::FILE_EXTENT,         "FILE_EXTENT"         }
+    { Area::Type::FILE_EXTENT,         "FILE_EXTENT"         },
+    { Area::Type::UNREFERENCED,        "UNREFERENCED"        }
 };
 
 
@@ -285,6 +287,19 @@ void map_entry(std::vector<Area> &areas, std::set<uint32_t> &visited, DataReader
 }
 
 
+// the end of the structures in the map, file data is not a structure
+export std::optional<int32_t> metadata_end(const std::vector<Area> &areas)
+{
+    std::optional<int32_t> end;
+
+    for(auto const &a : areas)
+        if(a.type != Area::Type::FILE_EXTENT)
+            end = std::max(end.value_or(a.lba), a.lba + (int32_t)scale_up(a.size, FORM1_DATA_SIZE));
+
+    return end;
+}
+
+
 // maps the UDF structures of a volume, base is the LBA of the volume start and applies to structures only,
 // a volume that was moved on the disc keeps its file data where it was
 export std::vector<Area> area_map(DataReader *data_reader, int32_t base)
@@ -344,30 +359,16 @@ export std::vector<Area> area_map(DataReader *data_reader, int32_t base)
         }
     }
 
+    // the sectors right after the structures that still carry a descriptor tag, such as a copy of an anchor that nothing points to
+    if(auto end = metadata_end(areas); end)
+    {
+        for(int32_t lba = *end; data_reader->read(sector.data(), lba, 1) == 1 && tag_valid(sector); ++lba)
+            areas.push_back(Area{ lba, Area::Type::UNREFERENCED, FORM1_DATA_SIZE, "" });
+    }
+
     std::stable_sort(areas.begin(), areas.end(), [](const Area &a, const Area &b) { return a.lba < b.lba; });
 
     return areas;
-}
-
-
-// the end of the mapped structures, extended over the sectors right after them that still carry a descriptor tag,
-// such as a copy of an anchor that nothing points to
-export std::optional<int32_t> metadata_end(DataReader *data_reader, const std::vector<Area> &areas)
-{
-    std::optional<int32_t> end;
-
-    for(auto const &a : areas)
-        if(a.type != Area::Type::FILE_EXTENT)
-            end = std::max(end.value_or(a.lba), a.lba + (int32_t)scale_up(a.size, FORM1_DATA_SIZE));
-
-    if(end)
-    {
-        std::vector<uint8_t> sector(FORM1_DATA_SIZE);
-        while(data_reader->read(sector.data(), *end, 1) == 1 && tag_valid(sector))
-            ++*end;
-    }
-
-    return end;
 }
 
 

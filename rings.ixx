@@ -23,6 +23,7 @@ import dvd.dump;
 import filesystem.iso9660;
 import filesystem.udf;
 import options;
+import readers.data_reader;
 import readers.disc_read_reader;
 import scsi.cmd;
 import scsi.sptd;
@@ -120,6 +121,23 @@ void log_area_map(const std::vector<iso9660::Area> &area_map)
 }
 
 
+void log_udf_map(DataReader *data_reader, int32_t base)
+{
+    auto udf_map = udf::area_map(data_reader, base);
+    if(udf_map.empty())
+        return;
+
+    LOG("UDF map: ");
+    for(auto const &area : udf_map)
+    {
+        auto count = scale_up(area.size, FORM1_DATA_SIZE);
+        LOG("LBA: [{:6} .. {:6}), count: {:6}, size: {:9}, type: {}{}", area.lba, area.lba + count, count, area.size, udf::area_type_to_string(area.type),
+            area.name.empty() ? "" : std::format(", name: {}", area.name));
+    }
+    LOG("");
+}
+
+
 // a disc addressed by sector has no offset to locate, the LBA ranges of a ring are stored as they are
 void rings_dvd(Context &ctx)
 {
@@ -136,22 +154,32 @@ void rings_dvd(Context &ctx)
         return;
 
     log_area_map(area_map);
+    log_udf_map(data_reader.get(), 0);
 
-    auto udf_map = udf::area_map(data_reader.get(), 0);
-    if(!udf_map.empty())
+    auto ring = detect_ring(data_reader.get(), area_map);
+    if(!ring)
+        return;
+
+    // the ranges of a ring that go by a second volume are not in the maps above
+    if(ring->second_volume)
     {
-        LOG("UDF map: ");
-        for(auto const &area : udf_map)
+        int32_t base = *ring->second_volume;
+        auto second_reader = std::make_unique<Disc_READ_Reader>(*ctx.sptd, base);
+
+        iso9660::PrimaryVolumeDescriptor second_pvd;
+        if(iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)second_pvd, second_reader.get(), iso9660::VolumeDescriptorType::PRIMARY)
+            && (!second_pvd.logical_block_size.lsb || second_pvd.logical_block_size.lsb == second_reader->sectorSize()))
         {
-            auto count = scale_up(area.size, FORM1_DATA_SIZE);
-            LOG("LBA: [{:6} .. {:6}), count: {:6}, size: {:9}, type: {}{}", area.lba, area.lba + count, count, area.size, udf::area_type_to_string(area.type),
-                area.name.empty() ? "" : std::format(", name: {}", area.name));
+            LOG("second volume (LBA: {})", base);
+
+            // a moved volume keeps either its size or its absolute end, the area map takes a size above the sectors count as the end
+            uint32_t space_size = second_pvd.volume_space_size.lsb;
+            log_area_map(iso9660::area_map(second_reader.get(), space_size > (uint32_t)base ? space_size - base : space_size));
+            log_udf_map(second_reader.get(), base);
         }
-        LOG("");
     }
 
-    if(auto ring = detect_ring(data_reader.get(), area_map); ring)
-        LOG("protection: {}", ring_protect_lba(ctx, *ring));
+    LOG("protection: {}", ring_protect_lba(ctx, *ring));
 }
 
 

@@ -50,6 +50,8 @@ export struct Ring
     bool trim;
     // the data tracks of the sessions before the filesystem are filler with rings and no filesystem, never combined with an open start
     bool tracks_before;
+    // base of a second volume that the ranges go by
+    std::optional<int32_t> second_volume;
 };
 
 
@@ -194,21 +196,25 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
         // the rings are in the gaps before and after the second volume and inside the zeroed dummy file, where nothing marks them
         else if(auto rom_it = find_file_extent(area_map, "/ROM_00.BIN"); rom_it != area_map.end() && iso9660::identifier_to_string(pvd.system_identifier) == "PLAYSTATION")
         {
-            constexpr int32_t SECOND_VOLUME_LBA = 196592;
+            // the descriptor of the second volume sits at LBA 0x30000, the same number as the physical sector where the data area of a DVD starts
+            constexpr int32_t SECOND_VOLUME_DESCRIPTOR_LBA = 0x30000;
+            constexpr int32_t SECOND_VOLUME_LBA = SECOND_VOLUME_DESCRIPTOR_LBA - (int32_t)iso9660::SYSTEM_AREA_SIZE;
 
             auto file_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT; });
 
             std::vector<uint8_t> data(FORM1_DATA_SIZE);
             iso9660::VolumeDescriptor descriptor;
-            if(data_reader->read(data.data(), rom_it->lba, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; })
-                && data_reader->read((uint8_t *)&descriptor, SECOND_VOLUME_LBA + iso9660::SYSTEM_AREA_SIZE, 1) == 1 && to_string_view(descriptor.standard_identifier) == iso9660::DESCRIPTOR_ID_CD)
+            // the fixed LBA is read only when it lies before the first file of a zeroed original
+            if(SECOND_VOLUME_DESCRIPTOR_LBA < file_it->lba && data_reader->read(data.data(), rom_it->lba, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; })
+                && data_reader->read((uint8_t *)&descriptor, SECOND_VOLUME_DESCRIPTOR_LBA, 1) == 1 && to_string_view(descriptor.standard_identifier) == iso9660::DESCRIPTOR_ID_CD)
             {
                 // the ISO9660 map does not cover UDF structures, which come last in the metadata of both volumes
-                auto main_end = udf::metadata_end(data_reader, udf::area_map(data_reader, 0));
-                auto second_end = udf::metadata_end(data_reader, udf::area_map(data_reader, SECOND_VOLUME_LBA));
+                auto main_end = udf::metadata_end(udf::area_map(data_reader, 0));
+                auto second_end = udf::metadata_end(udf::area_map(data_reader, SECOND_VOLUME_LBA));
                 if(main_end && second_end && *main_end < SECOND_VOLUME_LBA && *second_end > SECOND_VOLUME_LBA && *second_end < file_it->lba && file_it->lba <= rom_it->lba)
                 {
                     r.name = "PS2/SwapMagic DVD Ring";
+                    r.second_volume = SECOND_VOLUME_LBA;
                     r.ranges.emplace_back(*main_end, SECOND_VOLUME_LBA);
                     r.ranges.emplace_back(*second_end, file_it->lba);
                     r.ranges.emplace_back(rom_it->lba, rom_it->lba + scale_up(rom_it->size, FORM1_DATA_SIZE));

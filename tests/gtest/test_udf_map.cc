@@ -161,7 +161,7 @@ void check_volume(int32_t base)
     build_volume(reader, base);
 
     auto areas = udf::area_map(&reader, base);
-    ASSERT_EQ(areas.size(), 8);
+    ASSERT_EQ(areas.size(), 9);
 
     using Type = udf::Area::Type;
     const std::vector<udf::Area> expected = {
@@ -172,6 +172,7 @@ void check_volume(int32_t base)
         { base + (int32_t)PARTITION_START + 2,     Type::DIRECTORY_EXTENT,    84,              "/"      },
         { base + (int32_t)PARTITION_START + 3,     Type::FILE_ENTRY,          SECTOR_SIZE,     "/"      },
         { base + (int32_t)PARTITION_START + 4,     Type::FILE_ENTRY,          SECTOR_SIZE,     "/A.BIN" },
+        { base + (int32_t)PARTITION_START + 5,     Type::UNREFERENCED,        SECTOR_SIZE,     ""       },
         { (int32_t)(PARTITION_START + FILE_BLOCK), Type::FILE_EXTENT,         FILE_SIZE,       "/A.BIN" }
     };
 
@@ -188,7 +189,7 @@ void check_volume(int32_t base)
         EXPECT_LE(areas[i - 1].lba, areas[i].lba);
 
     // the anchor copy after the last file entry still belongs to the metadata
-    EXPECT_EQ(udf::metadata_end(&reader, areas), base + (int32_t)PARTITION_START + 6);
+    EXPECT_EQ(udf::metadata_end(areas), base + (int32_t)PARTITION_START + 6);
 }
 
 
@@ -210,7 +211,7 @@ TEST(UDF, AreaMapNoAnchor)
     MemoryReader reader;
     auto areas = udf::area_map(&reader, 0);
     EXPECT_TRUE(areas.empty());
-    EXPECT_EQ(udf::metadata_end(&reader, areas), std::nullopt);
+    EXPECT_EQ(udf::metadata_end(areas), std::nullopt);
 }
 
 

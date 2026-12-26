@@ -158,6 +158,7 @@ target_sources(redumper
     "filesystem/udf/udf_browser.ixx"
     "filesystem/udf/udf_defs.ixx"
     "filesystem/udf/udf_entry.ixx"
+    "filesystem/udf/udf_map.ixx"
     "filesystem/udf/udf_size.ixx"
     "hash/block_hasher.ixx"
     "hash/aes128.ixx"

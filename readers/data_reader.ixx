@@ -6,7 +6,6 @@ module;
 
 export module readers.data_reader;
 
-import cd.common;
 import hash.sha1;
 
 

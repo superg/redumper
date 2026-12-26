@@ -20,8 +20,10 @@ import cd.subcode;
 import cd.toc;
 import common;
 import filesystem.iso9660;
+import filesystem.udf;
 import options;
 import readers.data_reader;
+import readers.image_iso_reader;
 import readers.image_scram_reader;
 import utils.file_io;
 import utils.logger;
@@ -172,6 +174,31 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
             r.name = "PS2/WWR Ring";
             r.ranges.emplace_back(movies_it->lba, exe_it->lba);
         }
+        // SwapMagic DVD (retail game based), the files of the original are listed but zeroed and a second volume for the same boot files sits at a fixed LBA,
+        // the rings are in the gaps before and after the second volume and inside the zeroed dummy file, where nothing marks them
+        else if(auto rom_it = find_file_extent(area_map, "/ROM_00.BIN"); rom_it != area_map.end() && iso9660::identifier_to_string(pvd.system_identifier) == "PLAYSTATION")
+        {
+            constexpr int32_t SECOND_VOLUME_LBA = 196592;
+
+            auto file_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT; });
+
+            std::vector<uint8_t> data(FORM1_DATA_SIZE);
+            iso9660::VolumeDescriptor descriptor;
+            if(data_reader->read(data.data(), rom_it->lba, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; })
+                && data_reader->read((uint8_t *)&descriptor, SECOND_VOLUME_LBA + iso9660::SYSTEM_AREA_SIZE, 1) == 1 && to_string_view(descriptor.standard_identifier) == iso9660::DESCRIPTOR_ID_CD)
+            {
+                // the ISO9660 map does not cover UDF structures, which come last in the metadata of both volumes
+                auto main_end = udf::metadata_end(data_reader, udf::area_map(data_reader, 0));
+                auto second_end = udf::metadata_end(data_reader, udf::area_map(data_reader, SECOND_VOLUME_LBA));
+                if(main_end && second_end && *main_end < SECOND_VOLUME_LBA && *second_end > SECOND_VOLUME_LBA && *second_end < file_it->lba && file_it->lba <= rom_it->lba)
+                {
+                    r.name = "PS2/SwapMagic DVD Ring";
+                    r.ranges.emplace_back(*main_end, SECOND_VOLUME_LBA);
+                    r.ranges.emplace_back(*second_end, file_it->lba);
+                    r.ranges.emplace_back(rom_it->lba, rom_it->lba + scale_up(rom_it->size, FORM1_DATA_SIZE));
+                }
+            }
+        }
     }
 
     if(!r.ranges.empty())
@@ -181,18 +208,36 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
 }
 
 
+std::string ring_ranges_string(const Ring &ring)
+{
+    std::string ranges_message;
+
+    for(uint32_t i = 0; i < ring.ranges.size(); ++i)
+        ranges_message += std::format("{}{}-{}", i ? ":" : "", ring.ranges[i].first, ring.ranges[i].second);
+
+    return ranges_message;
+}
+
+
+// stores the LBA ranges of a ring as they are and describes them, a disc addressed by sector has no offset to locate
+export std::string ring_protect_lba(Context &ctx, const Ring &ring)
+{
+    for(auto const &r : ring.ranges)
+        ctx.protection.emplace_back(r.first, r.second);
+
+    return std::format("{}, range: {}", ring.name, ring_ranges_string(ring));
+}
+
+
 // stores the located sample ranges of a ring and describes them, sample ranges go in the order of the ring LBA ranges
 export std::string ring_protect(Context &ctx, const Ring &ring, std::span<const std::pair<int32_t, int32_t>> sample_ranges)
 {
-    std::string ranges_message;
     std::string offset_message;
 
     for(uint32_t i = 0; i < ring.ranges.size(); ++i)
     {
         auto const &r = ring.ranges[i];
         auto const &s = sample_ranges[i];
-
-        ranges_message += std::format("{}{}-{}", i ? ":" : "", r.first, r.second);
 
         // an open range is not located at one of its ends and has no offset
         if((!ring.open_start || i) && (!ring.open_end || i + 1 < ring.ranges.size()))
@@ -209,7 +254,7 @@ export std::string ring_protect(Context &ctx, const Ring &ring, std::span<const 
     if(ring.trim)
         ctx.protection_trim = true;
 
-    return std::format("{}, range: {}{}", ring.name, ranges_message, offset_message);
+    return std::format("{}, range: {}{}", ring.name, ring_ranges_string(ring), offset_message);
 }
 
 
@@ -532,8 +577,25 @@ export int redumper_protection(Context &ctx, Options &options)
 
     auto image_prefix = (std::filesystem::path(options.image_path) / options.image_name).generic_string();
 
-    if(std::filesystem::exists(image_prefix + ".iso") || std::filesystem::exists(image_prefix + ".sdram") || std::filesystem::exists(image_prefix + ".sbram"))
+    if(std::filesystem::exists(image_prefix + ".sdram") || std::filesystem::exists(image_prefix + ".sbram"))
         return exit_code;
+
+    // a disc addressed by sector has only rings, found by the filesystem alone
+    if(std::filesystem::exists(image_prefix + ".iso"))
+    {
+        Image_ISO_Reader data_reader(image_prefix + ".iso");
+
+        // the area map throws on a logical block size that differs from the sector size
+        iso9660::PrimaryVolumeDescriptor pvd;
+        if(iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)pvd, &data_reader, iso9660::VolumeDescriptorType::PRIMARY)
+            && (!pvd.logical_block_size.lsb || pvd.logical_block_size.lsb == data_reader.sectorSize()))
+        {
+            if(auto ring = detect_ring(&data_reader, iso9660::area_map(&data_reader, data_reader.sectorsCount())); ring)
+                LOG("protection: {}", ring_protect_lba(ctx, *ring));
+        }
+
+        return exit_code;
+    }
 
     std::vector<uint8_t> toc_buffer = read_vector(image_prefix + ".toc");
     std::vector<uint8_t> full_toc_buffer;

@@ -66,6 +66,7 @@ export struct Context
     DriveConfig drive_config;
 
     std::optional<bool> dreamcast;
+    // sample ranges on CD, LBA ranges on DVD
     std::vector<std::pair<int32_t, int32_t>> protection;
     std::optional<bool> protection_trim;
     RefineCache refine_cache;

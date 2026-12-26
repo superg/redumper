@@ -761,7 +761,7 @@ uint32_t compute_sectors_to_read(int32_t lba, const IntervalSet<int32_t> &interv
 }
 
 
-uint32_t get_sectors_count_capacity(SPTD &sptd)
+export uint32_t get_sectors_count_capacity(SPTD &sptd)
 {
     uint32_t lba_last, block_length;
     auto status = cmd_read_capacity(sptd, lba_last, block_length, false, 0, false);
@@ -787,7 +787,10 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
     else
         image_check_exists(options);
 
+    // rings found by the filesystem are not read and are stored as zeroed sectors
     std::vector<Range<int32_t>> protection;
+    for(auto const &p : ctx.protection)
+        insert_range(protection, Range<int32_t>{ p.first, p.second });
 
     auto omnidrive_version = is_omnidrive_firmware(ctx.drive_config);
     if(omnidrive_version && *omnidrive_version == 0x00010003)

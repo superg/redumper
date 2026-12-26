@@ -114,3 +114,8 @@ add_gtest(gtest_udf
     SOURCE  "test_udf.cc"
     MODULES "${CMAKE_SOURCE_DIR}/filesystem/udf/udf_size.ixx"
 )
+
+add_gtest(gtest_udf_map SOURCE "test_udf_map.cc" MODULES "${CMAKE_SOURCE_DIR}/cd/cd.ixx" "${CMAKE_SOURCE_DIR}/cd/cdrom.ixx" "${CMAKE_SOURCE_DIR}/filesystem/udf/udf.ixx"
+    "${CMAKE_SOURCE_DIR}/filesystem/udf/udf_browser.ixx" "${CMAKE_SOURCE_DIR}/filesystem/udf/udf_defs.ixx" "${CMAKE_SOURCE_DIR}/filesystem/udf/udf_entry.ixx"
+    "${CMAKE_SOURCE_DIR}/filesystem/udf/udf_map.ixx" "${CMAKE_SOURCE_DIR}/hash/block_hasher.ixx" "${CMAKE_SOURCE_DIR}/hash/sha1.ixx" "${CMAKE_SOURCE_DIR}/readers/data_reader.ixx"
+    "${CMAKE_SOURCE_DIR}/utils/endian.ixx" "${CMAKE_SOURCE_DIR}/utils/hex_bin.ixx" "${CMAKE_SOURCE_DIR}/utils/misc.ixx" "${CMAKE_SOURCE_DIR}/utils/strings.ixx")

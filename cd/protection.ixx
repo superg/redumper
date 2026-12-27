@@ -8,6 +8,7 @@ module;
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "throw_line.hh"
 
@@ -58,6 +59,18 @@ export struct Ring
 std::vector<iso9660::Area>::const_iterator find_file_extent(const std::vector<iso9660::Area> &area_map, const std::string &name)
 {
     return std::find_if(area_map.begin(), area_map.end(), [&name](const auto &area) { return area.type == iso9660::Area::Type::FILE_EXTENT && area.name == name; });
+}
+
+
+// a dummy file of noise with a ring inside, 16 MiB long and named by eight hex digits
+bool ring_dummy_file(const iso9660::Area &area)
+{
+    constexpr std::string_view EXTENSION = ".FIL";
+    constexpr uint32_t NAME_LENGTH = 8;
+    constexpr uint32_t DUMMY_SIZE = 0x1000000;
+
+    return area.type == iso9660::Area::Type::FILE_EXTENT && area.size == DUMMY_SIZE && area.name.size() == 1 + NAME_LENGTH + EXTENSION.size() && area.name.front() == '/'
+        && area.name.ends_with(EXTENSION) && std::all_of(area.name.begin() + 1, area.name.begin() + 1 + NAME_LENGTH, [](char c) { return c >= '0' && c <= '9' || c >= 'A' && c <= 'F'; });
 }
 
 
@@ -249,6 +262,12 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
                 }
             }
         }
+    }
+    // IMAPI dummy ring, the disc is mastered with the Windows IMAPI formatter, no program on the disc opens the file, the rings only break a copy of the whole disc and the files after them are read
+    else if(auto dummy_it = std::find_if(area_map.begin(), area_map.end(), ring_dummy_file); dummy_it != area_map.end())
+    {
+        r.name = "PC/IMAPI Dummy Ring";
+        r.ranges.emplace_back(dummy_it->lba, dummy_it->lba + scale_up(dummy_it->size, FORM1_DATA_SIZE));
     }
 
     if(!r.ranges.empty())

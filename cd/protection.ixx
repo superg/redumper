@@ -74,6 +74,31 @@ bool ring_dummy_file(const iso9660::Area &area)
 }
 
 
+// SwapMagic (Datel based), the files of the original are listed but zeroed, the first ring is inside a dummy file as on Datel discs
+// and the other rings are in the filler after the volume end, where nothing marks them
+bool ring_swapmagic(Ring &r, DataReader *data_reader, const std::vector<iso9660::Area> &area_map)
+{
+    auto big_it = find_file_extent(area_map, "/BIG.DAT");
+    auto sio2_it = find_file_extent(area_map, "/SIO2.COD");
+    auto volume_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::VOLUME_END_MARKER; });
+    auto space_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::SPACE_END_MARKER; });
+
+    std::vector<uint8_t> data(FORM1_DATA_SIZE);
+    if(big_it == area_map.end() || sio2_it == area_map.end() || volume_end_it == area_map.end() || space_end_it == area_map.end() || data_reader->read(data.data(), sio2_it->lba, 1) != 1
+        || !std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; }))
+        return false;
+
+    r.name = "PS2/SwapMagic Ring";
+    r.ranges.emplace_back(big_it->lba, big_it->lba + scale_up(big_it->size, FORM1_DATA_SIZE));
+    r.ranges.emplace_back(volume_end_it->lba, space_end_it->lba);
+    r.open_start = true;
+    r.open_end = true;
+    r.trim = true;
+
+    return true;
+}
+
+
 // the only place that knows ring signatures, the drive and the image callers locate the returned ranges on their own
 export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vector<iso9660::Area> &area_map)
 {
@@ -91,9 +116,11 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
     r.trim = false;
     r.tracks_before = false;
 
-    // Datel V2 (Crazy Taxi based)
+    // Datel V2 (Crazy Taxi based), SwapMagic PAL 3.8 shares the volume identifier
     if(volume_identifier == "CRAZY_TAXI")
     {
+        ring_swapmagic(r, data_reader, area_map);
+
         for(uint32_t i = 0; i + 1 < area_map.size() && r.ranges.empty(); ++i)
         {
             if(area_map[i].type != iso9660::Area::Type::DIRECTORY_EXTENT || area_map[i + 1].type != iso9660::Area::Type::FILE_EXTENT)
@@ -158,37 +185,20 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
             r.open_start = true;
         }
     }
-    // SwapMagic (Datel Action Replay based), the files of the original are listed but zeroed, the first ring is inside a dummy file as on Datel discs
-    // and the other rings are in the filler after the volume end, where nothing marks them
     // SwapMagic 2.0 has the same layout under the volume identifier AR2
     else if(volume_identifier == "ACTIONREPLAY" || volume_identifier == "AR2")
     {
         auto big_it = find_file_extent(area_map, "/BIG.DAT");
-        auto sio2_it = find_file_extent(area_map, "/SIO2.COD");
-        auto volume_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::VOLUME_END_MARKER; });
-        auto space_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::SPACE_END_MARKER; });
         auto boot_it = find_file_extent(area_map, "/SYSTEM.CNF");
         auto padding_it = find_file_extent(area_map, "/PADDING");
         auto movie_first_it = find_file_extent(area_map, "/keyboard.mpg");
         auto movie_last_it = find_file_extent(area_map, "/talknet.mpg");
 
         std::vector<uint8_t> data(FORM1_DATA_SIZE);
-        if(big_it != area_map.end() && sio2_it != area_map.end() && volume_end_it != area_map.end() && space_end_it != area_map.end())
-        {
-            if(data_reader->read(data.data(), sio2_it->lba, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; }))
-            {
-                r.name = "PS2/SwapMagic Ring";
-                r.ranges.emplace_back(big_it->lba, big_it->lba + scale_up(big_it->size, FORM1_DATA_SIZE));
-                r.ranges.emplace_back(volume_end_it->lba, space_end_it->lba);
-                r.open_start = true;
-                r.open_end = true;
-                r.trim = true;
-            }
-        }
         // HD Advance (Datel Action Replay MAX based), the rings are in the dummy files before the boot files, in the padding file and in the movies, all zeroed,
         // the executable before the padding keeps the size of the original and its zeroed end is the signature
-        else if(big_it != area_map.end() && boot_it != area_map.end() && padding_it != area_map.end() && movie_first_it != area_map.end() && movie_last_it != area_map.end()
-                && big_it->lba < boot_it->lba && boot_it->lba + 1 < padding_it->lba && padding_it->lba < movie_first_it->lba && movie_first_it->lba < movie_last_it->lba)
+        if(!ring_swapmagic(r, data_reader, area_map) && big_it != area_map.end() && boot_it != area_map.end() && padding_it != area_map.end() && movie_first_it != area_map.end()
+            && movie_last_it != area_map.end() && big_it->lba < boot_it->lba && boot_it->lba + 1 < padding_it->lba && padding_it->lba < movie_first_it->lba && movie_first_it->lba < movie_last_it->lba)
         {
             if(data_reader->read(data.data(), padding_it->lba - 1, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; }))
             {

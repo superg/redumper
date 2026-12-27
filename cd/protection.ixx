@@ -99,6 +99,18 @@ bool ring_swapmagic(Ring &r, DataReader *data_reader, const std::vector<iso9660:
 }
 
 
+// true when the file holds the text, unreadable sectors count as zeros
+bool file_contains(DataReader *data_reader, const iso9660::Area &file, std::string_view text)
+{
+    uint32_t sectors_count = scale_up(file.size, FORM1_DATA_SIZE);
+    std::vector<uint8_t> data(sectors_count * FORM1_DATA_SIZE);
+    for(uint32_t i = 0; i < sectors_count; ++i)
+        data_reader->read(&data[i * FORM1_DATA_SIZE], file.lba + i, 1);
+
+    return std::search(data.begin(), data.end(), text.begin(), text.end()) != data.end();
+}
+
+
 // the only place that knows ring signatures, the drive and the image callers locate the returned ranges on their own
 export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vector<iso9660::Area> &area_map)
 {
@@ -133,6 +145,16 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
                 r.name = "PS2/Datel Ring";
                 r.ranges.emplace_back(lba_start, lba_end);
             }
+        }
+
+        // SwapMagic 3.8 PAL is the same disc with its name in the executable and more rings from this zeroed file to the end of the track
+        auto exe_it = find_file_extent(area_map, "/SLES_502.15");
+        auto voice_it = find_file_extent(area_map, "/RES/ADS/VOICE.STR");
+        if(!r.ranges.empty() && exe_it != area_map.end() && voice_it != area_map.end() && exe_it->lba < voice_it->lba && file_contains(data_reader, *exe_it, "SWAPMAGIC"))
+        {
+            r.name = "PS2/SwapMagic Ring";
+            r.ranges.emplace_back(voice_it->lba, area_map.back().lba);
+            r.open_end = true;
         }
     }
     // Codebreaker

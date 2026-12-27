@@ -192,11 +192,11 @@ export void check_spiral_drive(const Context &ctx, const Options &options)
 }
 
 
-export SPTD::Status read_spiral_batch(SPTD &sptd, std::span<uint8_t> buffer, uint32_t frame_size, bool wobble, uint32_t &frames_count)
+export SPTD::Status read_spiral_batch(SPTD &sptd, std::span<uint8_t> buffer, uint32_t frame_size, bool wobble, uint32_t &frames_count, bool no_rearm = false)
 {
     uint32_t transferred = 0;
     auto status = cmd_spiraldrive(sptd, buffer.data(), (uint32_t)buffer.size(), wobble ? SpiralDrive_Operation::Q_WOBBLE : SpiralDrive_Operation::READ, C4_TIMEOUT_MS,
-        (int32_t)(buffer.size() / frame_size), &transferred);
+        (int32_t)(buffer.size() / frame_size), &transferred, no_rearm);
     // a GOOD short transfer contains the frames captured before a stall or gap
     frames_count = status.status_code ? 0 : transferred / frame_size;
     return status;

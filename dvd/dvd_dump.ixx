@@ -387,7 +387,6 @@ struct FilesystemContext
     std::optional<uint32_t> iso_size;
     udf::VolumeSize udf_size;
     std::optional<uint32_t> udf_reported;
-    bool udf_failure_reported = false;
 };
 
 
@@ -1328,12 +1327,6 @@ export bool redumper_dump_dvd(Context &ctx, const Options &options, bool dump)
 
                         if(auto ss = filesystem_search_size(fs_ctx, data, lba + i); ss)
                             LOG_R("sectors count ({}): {}", ss->second ? "UDF" : "ISO9660", ss->first);
-                    }
-
-                    if(!fs_ctx.udf_failure_reported && fs_ctx.udf_size.search_failed())
-                    {
-                        LOG_R("warning: UDF trailing anchor not found");
-                        fs_ctx.udf_failure_reported = true;
                     }
 
                     // the limit grows sector by sector while the trailing UDF anchor is searched

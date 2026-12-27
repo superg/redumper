@@ -147,16 +147,21 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
     }
     // SwapMagic (Datel Action Replay based), the files of the original are listed but zeroed, the first ring is inside a dummy file as on Datel discs
     // and the other rings are in the filler after the volume end, where nothing marks them
-    else if(volume_identifier == "ACTIONREPLAY")
+    // SwapMagic 2.0 has the same layout under the volume identifier AR2
+    else if(volume_identifier == "ACTIONREPLAY" || volume_identifier == "AR2")
     {
         auto big_it = find_file_extent(area_map, "/BIG.DAT");
         auto sio2_it = find_file_extent(area_map, "/SIO2.COD");
         auto volume_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::VOLUME_END_MARKER; });
         auto space_end_it = std::find_if(area_map.begin(), area_map.end(), [](const auto &area) { return area.type == iso9660::Area::Type::SPACE_END_MARKER; });
+        auto boot_it = find_file_extent(area_map, "/SYSTEM.CNF");
+        auto padding_it = find_file_extent(area_map, "/PADDING");
+        auto movie_first_it = find_file_extent(area_map, "/keyboard.mpg");
+        auto movie_last_it = find_file_extent(area_map, "/talknet.mpg");
 
+        std::vector<uint8_t> data(FORM1_DATA_SIZE);
         if(big_it != area_map.end() && sio2_it != area_map.end() && volume_end_it != area_map.end() && space_end_it != area_map.end())
         {
-            std::vector<uint8_t> data(FORM1_DATA_SIZE);
             if(data_reader->read(data.data(), sio2_it->lba, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; }))
             {
                 r.name = "PS2/SwapMagic Ring";
@@ -165,6 +170,21 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
                 r.open_start = true;
                 r.open_end = true;
                 r.trim = true;
+            }
+        }
+        // HD Advance (Datel Action Replay MAX based), the rings are in the dummy files before the boot files, in the padding file and in the movies, all zeroed,
+        // the executable before the padding keeps the size of the original and its zeroed end is the signature
+        else if(big_it != area_map.end() && boot_it != area_map.end() && padding_it != area_map.end() && movie_first_it != area_map.end() && movie_last_it != area_map.end()
+                && big_it->lba < boot_it->lba && boot_it->lba + 1 < padding_it->lba && padding_it->lba < movie_first_it->lba && movie_first_it->lba < movie_last_it->lba)
+        {
+            if(data_reader->read(data.data(), padding_it->lba - 1, 1) == 1 && std::all_of(data.begin(), data.end(), [](uint8_t b) { return !b; }))
+            {
+                r.name = "PS2/HD Advance Ring";
+                r.ranges.emplace_back(big_it->lba, boot_it->lba);
+                r.ranges.emplace_back(padding_it->lba, padding_it->lba + scale_up(padding_it->size, FORM1_DATA_SIZE));
+                // one range for the movies, because a ring lies across the boundary of the last two and nothing can be located there
+                r.ranges.emplace_back(movie_first_it->lba, movie_last_it->lba + scale_up(movie_last_it->size, FORM1_DATA_SIZE));
+                r.open_start = true;
             }
         }
     }
@@ -191,6 +211,14 @@ export std::optional<Ring> detect_ring(DataReader *data_reader, const std::vecto
         {
             r.name = "PS2/WWR Ring";
             r.ranges.emplace_back(movies_it->lba, exe_it->lba);
+        }
+        // DC-X for Dreamcast, the rings are in the filler of its executable and in the data track of the first session, where nothing marks them,
+        // the boot file follows the filler and is found only by the big-endian fields of its directory record
+        else if(auto filler_it = find_file_extent(area_map, "/DC-X\xFF.EXE"); filler_it != area_map.end())
+        {
+            r.name = "DC/DC-X Ring";
+            r.ranges.emplace_back(filler_it->lba, filler_it->lba + scale_up(filler_it->size, FORM1_DATA_SIZE));
+            r.tracks_before = true;
         }
         // SwapMagic DVD (retail game based), the files of the original are listed but zeroed and a second volume for the same boot files sits at a fixed LBA,
         // the rings are in the gaps before and after the second volume and inside the zeroed dummy file, where nothing marks them

@@ -1008,7 +1008,7 @@ export struct CDB12_SpiralDrive
     uint8_t operation;
     uint16_t timeout;
     int32_t value;
-    uint32_t reserved;
+    uint32_t flags;
 };
 
 }

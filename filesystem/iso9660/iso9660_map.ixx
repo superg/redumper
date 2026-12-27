@@ -74,6 +74,18 @@ uint32_t directory_extent_get_length(DataReader *data_reader, int32_t lba)
 }
 
 
+// a path table starts with the record of the root directory
+bool path_table_valid(const std::vector<uint8_t> &path_table, bool m_type)
+{
+    if(path_table.size() <= sizeof(PathRecord))
+        return false;
+
+    auto pr = (const PathRecord &)path_table[0];
+
+    return pr.length == 1 && path_table[sizeof(PathRecord)] == (uint8_t)iso9660::Characters::DIR_CURRENT && (m_type ? endian_swap(pr.parent_directory_number) : pr.parent_directory_number) == 1;
+}
+
+
 std::vector<Area> area_map(DataReader *data_reader, uint32_t sectors_count)
 {
     std::vector<Area> area_vector;
@@ -144,7 +156,22 @@ std::vector<Area> area_map(DataReader *data_reader, uint32_t sectors_count)
 
     // directories & files (path table)
     std::vector<uint8_t> path_table(path_table_sectors_count * sector_size);
-    if(data_reader->read(path_table.data(), pvd.path_table_l_offset, path_table_sectors_count) == path_table_sectors_count)
+    bool path_table_read = data_reader->read(path_table.data(), pvd.path_table_l_offset, path_table_sectors_count) == path_table_sectors_count;
+
+    // a disc can point its L-type path table at garbage and keep the M-type one, the big-endian fields are the ones a Dreamcast reads (DC-X)
+    bool m_type = false;
+    if(!path_table_read || !path_table_valid(path_table, false))
+    {
+        std::vector<uint8_t> path_table_m(path_table.size());
+        if(data_reader->read(path_table_m.data(), endian_swap(pvd.path_table_m_offset), path_table_sectors_count) == path_table_sectors_count && path_table_valid(path_table_m, true))
+        {
+            path_table = path_table_m;
+            path_table_read = true;
+            m_type = true;
+        }
+    }
+
+    if(path_table_read)
     {
         path_table.resize(pvd.path_table_size.lsb);
 
@@ -155,6 +182,11 @@ std::vector<Area> area_map(DataReader *data_reader, uint32_t sectors_count)
         for(uint32_t i = 0; i < zeroed_start;)
         {
             auto pr = (PathRecord &)path_table[i];
+            if(m_type)
+            {
+                pr.offset = endian_swap(pr.offset);
+                pr.parent_directory_number = endian_swap(pr.parent_directory_number);
+            }
             i += sizeof(PathRecord);
 
             std::string identifier((const char *)&path_table[i], pr.length);

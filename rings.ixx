@@ -19,8 +19,11 @@ import cd.subcode;
 import cd.toc;
 import common;
 import drive;
+import dvd.dump;
 import filesystem.iso9660;
+import filesystem.udf;
 import options;
+import readers.data_reader;
 import readers.disc_read_reader;
 import scsi.cmd;
 import scsi.sptd;
@@ -105,9 +108,87 @@ int32_t find_sample_offset(SPTD &sptd, const DriveConfig &drive_config, int32_t 
 }
 
 
+void log_area_map(const std::vector<iso9660::Area> &area_map)
+{
+    LOG("ISO9660 map: ");
+    for(auto const &area : area_map)
+    {
+        auto count = scale_up(area.size, FORM1_DATA_SIZE);
+        LOG("LBA: [{:6} .. {:6}), count: {:6}, size: {:9}, type: {}{}", area.lba, area.lba + count, count, area.size, iso9660::area_type_to_string(area.type),
+            area.name.empty() ? "" : std::format(", name: {}", area.name));
+    }
+    LOG("");
+}
+
+
+void log_udf_map(DataReader *data_reader, int32_t base)
+{
+    auto udf_map = udf::area_map(data_reader, base);
+    if(udf_map.empty())
+        return;
+
+    LOG("UDF map: ");
+    for(auto const &area : udf_map)
+    {
+        auto count = scale_up(area.size, FORM1_DATA_SIZE);
+        LOG("LBA: [{:6} .. {:6}), count: {:6}, size: {:9}, type: {}{}", area.lba, area.lba + count, count, area.size, udf::area_type_to_string(area.type),
+            area.name.empty() ? "" : std::format(", name: {}", area.name));
+    }
+    LOG("");
+}
+
+
+// a disc addressed by sector has no offset to locate, the LBA ranges of a ring are stored as they are
+void rings_dvd(Context &ctx)
+{
+    auto data_reader = std::make_unique<Disc_READ_Reader>(*ctx.sptd, 0);
+
+    // the area map throws on a logical block size that differs from the sector size
+    iso9660::PrimaryVolumeDescriptor pvd;
+    if(!iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)pvd, data_reader.get(), iso9660::VolumeDescriptorType::PRIMARY)
+        || pvd.logical_block_size.lsb && pvd.logical_block_size.lsb != data_reader->sectorSize())
+        return;
+
+    auto area_map = iso9660::area_map(data_reader.get(), get_sectors_count_capacity(*ctx.sptd));
+    if(area_map.empty())
+        return;
+
+    log_area_map(area_map);
+    log_udf_map(data_reader.get(), 0);
+
+    auto ring = detect_ring(data_reader.get(), area_map);
+    if(!ring)
+        return;
+
+    // the ranges of a ring that go by a second volume are not in the maps above
+    if(ring->second_volume)
+    {
+        int32_t base = *ring->second_volume;
+        auto second_reader = std::make_unique<Disc_READ_Reader>(*ctx.sptd, base);
+
+        iso9660::PrimaryVolumeDescriptor second_pvd;
+        if(iso9660::Browser::findDescriptor((iso9660::VolumeDescriptor &)second_pvd, second_reader.get(), iso9660::VolumeDescriptorType::PRIMARY)
+            && (!second_pvd.logical_block_size.lsb || second_pvd.logical_block_size.lsb == second_reader->sectorSize()))
+        {
+            LOG("second volume (LBA: {})", base);
+
+            // a moved volume keeps either its size or its absolute end, the area map takes a size above the sectors count as the end
+            uint32_t space_size = second_pvd.volume_space_size.lsb;
+            log_area_map(iso9660::area_map(second_reader.get(), space_size > (uint32_t)base ? space_size - base : space_size));
+            log_udf_map(second_reader.get(), base);
+        }
+    }
+
+    LOG("protection: {}", ring_protect_lba(ctx, *ring));
+}
+
+
 export int redumper_rings(Context &ctx, Options &options)
 {
     int exit_code = 0;
+
+    if(ctx.disc_type == DiscType::DVD)
+        rings_dvd(ctx);
 
     if(ctx.disc_type != DiscType::CD)
         return exit_code;
@@ -130,14 +211,7 @@ export int redumper_rings(Context &ctx, Options &options)
             if(area_map.empty())
                 continue;
 
-            LOG("ISO9660 map: ");
-            for(auto const &area : area_map)
-            {
-                auto count = scale_up(area.size, FORM1_DATA_SIZE);
-                LOG("LBA: [{:6} .. {:6}), count: {:6}, size: {:9}, type: {}{}", area.lba, area.lba + count, count, area.size, iso9660::area_type_to_string(area.type),
-                    area.name.empty() ? "" : std::format(", name: {}", area.name));
-            }
-            LOG("");
+            log_area_map(area_map);
 
             if(auto system_area = iso9660::Browser::readSystemArea(data_reader.get()); toc.sessions.size() == 1 && dreamcast::detect(system_area))
             {
@@ -148,7 +222,23 @@ export int redumper_rings(Context &ctx, Options &options)
             if(auto ring = detect_ring(data_reader.get(), area_map); ring)
             {
                 std::vector<std::pair<int32_t, int32_t>> sample_ranges;
-                for(uint32_t j = 0; j < ring->ranges.size(); ++j)
+
+                // shortcut: a filler track takes one offset for both of its ends, locate the end on its own when a disc shifts the offset inside a filler track
+                uint32_t filler_count = 0;
+                if(ring->tracks_before)
+                {
+                    auto filler = ring_tracks_before(toc, s.session_number);
+                    for(auto const &f : filler)
+                    {
+                        int32_t sample_start = find_sample_offset(*ctx.sptd, ctx.drive_config, f.first);
+                        sample_ranges.emplace_back(sample_start, sample_start + lba_to_sample(f.second, 0) - lba_to_sample(f.first, 0));
+                    }
+
+                    ring->ranges.insert(ring->ranges.begin(), filler.begin(), filler.end());
+                    filler_count = (uint32_t)filler.size();
+                }
+
+                for(uint32_t j = filler_count; j < ring->ranges.size(); ++j)
                 {
                     auto const &r = ring->ranges[j];
 

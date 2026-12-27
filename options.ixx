@@ -77,6 +77,7 @@ export struct Options
     std::unique_ptr<int> dump_read_size;
     bool spiraldrive_dreamcast;
     bool spiraldrive_dreamcast_disable;
+    bool spiraldrive_faketoc_disable;
     int spiraldrive_leadout_sectors;
     int spiraldrive_batch_size;
     std::string spiraldrive_capture;
@@ -145,6 +146,7 @@ export struct Options
         , audio_silence_threshold(audio_silence_threshold_default)
         , spiraldrive_dreamcast(false)
         , spiraldrive_dreamcast_disable(false)
+        , spiraldrive_faketoc_disable(false)
         , spiraldrive_leadout_sectors(SPIRALDRIVE_LEADOUT_SECTORS_DEFAULT)
         , spiraldrive_batch_size(SPIRALDRIVE_BATCH_SIZE_DEFAULT)
         , spiraldrive_positional(false)
@@ -339,6 +341,8 @@ export struct Options
                         spiraldrive_dreamcast = true;
                     else if(key == "--spiraldrive-dreamcast-disable")
                         spiraldrive_dreamcast_disable = true;
+                    else if(key == "--spiraldrive-faketoc-disable")
+                        spiraldrive_faketoc_disable = true;
                     else if(key == "--spiraldrive-leadout-sectors")
                         i_value = &spiraldrive_leadout_sectors;
                     else if(key == "--spiraldrive-batch-size")
@@ -439,6 +443,7 @@ export struct Options
         LOG("\tspiral::tages::extract\textracts the differing part of the secondary TAGES spiral to .tages.bin");
         LOG("\tspiral::wobble\tdumps the Q subchannel and wobble envelope of the physical CD stream using SpiralDrive firmware and demodulates the wobble data");
         LOG("\tspiral::dreamcast\tenables or disables GD-ROM HD session using SpiralDrive firmware");
+        LOG("\tspiral::faketoc\tenables or disables the fixed one-track TOC that replaces the disc TOC using SpiralDrive firmware");
         LOG("\tspiral::refine\tcreates or refines redumper output files from a physical CD capture");
         LOG("\tdump::extra   \tdumps extended disc areas such as lead-in and lead-out using specific drives");
         LOG("\trefine        \trefines dump files by re-reading the disc");
@@ -522,6 +527,7 @@ export struct Options
         LOG("\t(SpiralDrive)");
         LOG("\t--spiraldrive-dreamcast         \tenable GD-ROM HD session before disc commands, spiral::dump: continue past SD lead-out");
         LOG("\t--spiraldrive-dreamcast-disable \tdisable GD-ROM HD session");
+        LOG("\t--spiraldrive-faketoc-disable   \tdisable fake TOC");
         LOG("\t--spiraldrive-leadout-sectors=VALUE\tnumber of lead-out sectors to overread (default: {})", SPIRALDRIVE_LEADOUT_SECTORS_DEFAULT);
         LOG("\t--spiraldrive-batch-size=VALUE  \tnumber of frames per read command (default: {})", SPIRALDRIVE_BATCH_SIZE_DEFAULT);
         LOG("\t--spiraldrive-capture=VALUE     \tcapture files prefix to refine the image from (default: image prefix)");

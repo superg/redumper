@@ -997,7 +997,8 @@ export enum class SpiralDrive_Operation : uint8_t
     READ = 2,
     DREAMCAST = 3,
     REWIND = 4,
-    Q_WOBBLE = 5
+    Q_WOBBLE = 5,
+    FAKE_TOC = 6
 };
 
 

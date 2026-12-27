@@ -102,6 +102,7 @@ target_sources(redumper
     "cd/cd_dump.ixx"
     "cd/spiral/cd_spiral_dump.ixx"
     "cd/spiral/cd_spiral_dreamcast.ixx"
+    "cd/spiral/cd_spiral_faketoc.ixx"
     "cd/spiral/cd_spiral_refine.ixx"
     "cd/spiral/cd_spiral_tages.ixx"
     "cd/cdrom.ixx"

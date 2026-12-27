@@ -25,6 +25,7 @@ import cd.scrambler;
 import cd.split;
 import cd.spiral;
 import cd.spiral.dreamcast;
+import cd.spiral.faketoc;
 import cd.spiral.tages;
 import cd.spiral_refine;
 import cd.subcode;
@@ -139,6 +140,7 @@ const std::map<std::string, Command> COMMANDS{
     { "spiral::tages::extract", { false, false, false, true, false, redumper_spiral_tages_extract } },
     { "spiral::wobble",         { true, true, true, true, true, redumper_spiral_wobble }            },
     { "spiral::dreamcast",      { true, true, true, false, false, redumper_spiral_dreamcast }       },
+    { "spiral::faketoc",        { true, false, false, false, false, redumper_spiral_faketoc }       },
     { "spiral::refine",         { false, false, false, true, false, redumper_spiral_refine }        },
     { "dump::extra",            { true, true, true, true, false, redumper_dump_extra }              },
     { "refine",                 { true, true, true, true, false, redumper_refine }                  },

@@ -201,6 +201,7 @@ With a drive running SpiralDrive firmware, redumper can:
 - capture the secondary spiral on supported TAGES CDs (`spiral::tages`)
 - extract the data that differs between the two spirals (`spiral::tages::extract`)
 - enable the Dreamcast GD-ROM HD session, so that the disc appears as a standard multisession disc (`spiral::dreamcast`, `--spiraldrive-dreamcast`)
+- replace the TOC of a disc that the drive cannot recognize with a fixed one, so that the disc loads and can be dumped (`spiral::faketoc`)
 - dump a CD or a Dreamcast GD-ROM at the lowest possible level, as one raw stream that runs from the lead-in to the lead-out (`spiral::dump`), and build a regular redumper dump from it (`spiral::refine`)
 
 ### TAGES secondary spiral
@@ -272,6 +273,22 @@ The drive then reports the HD area of the GD-ROM as session 2 and reads it with 
 ```console
 redumper spiral::dreamcast --drive=<drive> --spiraldrive-dreamcast-disable
 ```
+
+#### Load a disc that the drive does not recognize
+
+```console
+redumper spiral::faketoc --drive=<drive>
+```
+
+Some discs have a lead-in or a protection that keeps the drive from finishing disc recognition, so the disc never becomes ready. With the fake TOC enabled the drive skips reading the TOC from the lead-in and reports a fixed one instead: a single audio track that runs from 00:02:00 to a lead-out at 255:59:74, far past the end of any disc. The command needs no ready disc, and `--drive` has to be given, because a drive without a recognized disc is not selected automatically.
+
+The fake TOC applies from the next disc recognition, so reinsert the disc after enabling it. It stays enabled across tray cycles until the drive is reset or it is disabled:
+
+```console
+redumper spiral::faketoc --drive=<drive> --spiraldrive-faketoc-disable
+```
+
+The flow is: enable, reinsert the disc, dump, disable. While the fake TOC is enabled, `spiral::dreamcast` is rejected by the drive.
 
 #### Dump a Dreamcast disc
 

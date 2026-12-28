@@ -48,6 +48,7 @@ export class SPTD
 public:
     static constexpr uint32_t DEFAULT_TIMEOUT = 50000;
     static constexpr uint8_t HOST_SHORT_TRANSFER = 0xFF;
+    static constexpr uint8_t HOST_TRANSPORT_ERROR = 0xFE;
 
     struct Status
     {
@@ -268,6 +269,9 @@ public:
             status.ascq = sense_data.additional_sense_code_qualifier;
             memcpy(status.information, sense_data.information, sizeof(sense_data.information));
         }
+        // the host adapter gave up, e.g. on a USB transport error, and the drive returned no status
+        else if(hdr.host_status)
+            status.status_code = HOST_TRANSPORT_ERROR;
 #endif
 
         return { status, transferred_length };
@@ -589,6 +593,7 @@ const std::map<uint8_t, std::string> SPTD::_SCSISTAT_STRINGS = {
     { 0x28, "TASK SET FULL"                },
     { 0x30, "ACA ACTIVE"                   },
     { 0x40, "TASK ABORTED"                 },
+    { 0xFE, "HOST: TRANSPORT ERROR"        }, // host error
     { 0xFF, "HOST: SHORT TRANSFER"         }  // host error
 };
 

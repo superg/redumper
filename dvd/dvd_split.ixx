@@ -238,6 +238,9 @@ void dvd_extract_iso(Context &ctx, std::filesystem::path sdram_path, Options &op
         else
             LOG("warning: invalid data frame (LBA: [{} .. {}])", d.first, d.second);
     }
+
+    if(!invalid_data_frames.empty() && !options.force_split)
+        throw_line("invalid data frames detected, unable to continue");
 }
 
 
@@ -348,6 +351,9 @@ void bd_extract_iso(Context &ctx, std::filesystem::path sbram_path, Options &opt
         else
             LOG("warning: descramble failed (LBA: [{} .. {}])", d.first, d.second);
     }
+
+    if(!invalid_data_frames.empty() && !options.force_split)
+        throw_line("invalid data frames detected, unable to continue");
 }
 
 

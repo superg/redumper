@@ -306,6 +306,17 @@ export SPTD::Status cmd_read_cdda(SPTD &sptd, uint8_t *sectors, uint32_t block_s
     if(!status.status_code && transferred_length < READ_CDDA_SIZES[(uint8_t)sub_code] * transfer_length)
         status.status_code = SPTD::HOST_SHORT_TRANSFER;
 
+    // some Prolific USB bridges (e.g. PL2773) take D8 as their own command when the LBA ends in 067B, start one sector earlier to reach the drive
+    if(status.status_code == SPTD::HOST_SHORT_TRANSFER && (start_lba & 0xFFFF) == 0x067B)
+    {
+        const uint32_t sector_size = READ_CDDA_SIZES[(uint8_t)sub_code];
+        std::vector<uint8_t> buffer((size_t)block_size * (transfer_length + 1));
+
+        status = cmd_read_cdda(sptd, buffer.data(), block_size, start_lba - 1, transfer_length + 1, sub_code);
+        if(!status.status_code)
+            memcpy(sectors, buffer.data() + sector_size, (size_t)sector_size * transfer_length);
+    }
+
     return status;
 }
 

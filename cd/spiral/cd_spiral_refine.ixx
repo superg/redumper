@@ -296,6 +296,8 @@ export auto analyze_spiral_subcode(std::fstream &fs, uint32_t entry_size, int32_
     std::optional<ChannelQ> repeated_q;
     uint8_t repeat_count = 0;
     bool program_area_seen = false;
+    bool lead_in_seen = false;
+    int32_t start_index = 0;
     std::optional<int32_t> lead_in_index;
     std::vector<SpiralCDText> cd_texts(1);
     SpiralTOCEntries pma;
@@ -343,10 +345,8 @@ export auto analyze_spiral_subcode(std::fstream &fs, uint32_t entry_size, int32_
                     program_area_seen = true;
                     if(!zero_index)
                     {
-                        if(current_zero_index < 0)
-                            throw_line("LBA 0 is outside the capture (sector index: {})", current_zero_index);
                         zero_index = current_zero_index;
-                        segments.emplace_back(0, -*zero_index);
+                        segments.emplace_back(start_index, start_index - *zero_index);
                     }
                     else if(int32_t previous_zero_index = segments.back().first - segments.back().second; current_zero_index != previous_zero_index)
                     {
@@ -361,6 +361,19 @@ export auto analyze_spiral_subcode(std::fstream &fs, uint32_t entry_size, int32_
 
             if((q.adr == 1 || q.adr == 5) && !q.mode1.tno)
             {
+                // a disc can carry a track inside its first lead-in, which belongs to no session, and the capture is taken from the lead-in on,
+                // because the frame count from that track to the lead-in differs between captures
+                if(!lead_in_seen)
+                {
+                    lead_in_seen = true;
+                    if(zero_index)
+                        start_index = sector_index;
+                    zero_index.reset();
+                    zero_index_candidate.reset();
+                    segments.clear();
+                    program_area_seen = false;
+                }
+
                 if(program_area_seen)
                 {
                     if(sessions.size() >= 99)
@@ -398,9 +411,11 @@ export auto analyze_spiral_subcode(std::fstream &fs, uint32_t entry_size, int32_
 
     if(!zero_index)
         throw_line("no valid absolute Q position found");
-    int32_t prefix_sectors = LBA_ZERO_INDEX - *zero_index;
+    if(*zero_index < 0)
+        throw_line("LBA 0 is outside the capture (sector index: {})", *zero_index);
+    int32_t prefix_sectors = LBA_ZERO_INDEX - (*zero_index - start_index);
     if(prefix_sectors < 0)
-        throw_line("capture starts before the supported output origin (LBA: {})", -*zero_index);
+        throw_line("capture starts before the supported output origin (LBA: {})", start_index - *zero_index);
 
     return std::tuple(std::move(sessions), std::move(segments), std::move(cd_texts), std::move(pma));
 }
@@ -524,7 +539,7 @@ export int redumper_spiral_refine(Context &, Options &options)
         rebase_segments(segments);
 
     // the image needs a capture that reaches the program area, a wobble capture may end before it
-    if(int32_t zero_index = -segments.front().second; zero_index >= sectors_count)
+    if(int32_t zero_index = segments.front().first - segments.front().second; zero_index >= sectors_count)
         throw_line("LBA 0 is outside the capture (sector index: {})", zero_index);
 
     LOG("segments:");

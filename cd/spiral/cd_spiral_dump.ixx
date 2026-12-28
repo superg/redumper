@@ -255,6 +255,7 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
         lba_end = 45000;
 
     bool last_session_message = false;
+    bool lead_in = false;
     bool bleem = false;
     SignalINT signal;
     uint32_t lba_index = 0;
@@ -290,6 +291,14 @@ int capture_spiral(Context &ctx, Options &options, bool wobble)
             ChannelQ q = wobble ? *(ChannelQ *)sector_subq.data() : subcode_extract_q(sector_sub.data());
             if(q.isValid())
             {
+                // a disc can carry a track inside its first lead-in, whose addresses lie past the end limits that the lead-in declares
+                if(!lead_in && (q.adr == 1 || q.adr == 5) && !q.mode1.tno)
+                {
+                    lead_in = true;
+                    q_lba.reset();
+                    q_candidate.reset();
+                }
+
                 if(q.adr == 1)
                 {
                     // a junk frame with a valid CRC, as recorded in the PCA, must not anchor the position, so two addresses have to agree

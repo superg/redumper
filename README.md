@@ -18,7 +18,7 @@ redumper is written from scratch in C++ and runs on Windows, Linux, and macOS.
 - High-level DVD, HD DVD, and Blu-ray dumping
 - Raw DVD and Blu-ray sector dumping with [OmniDrive](https://github.com/RibShark/OmniDrive) firmware
 - Nintendo GameCube, Wii, and Wii U disc dumping with OmniDrive firmware
-- Raw CD stream dumping, PlayStation wobble capture, and Dreamcast GD-ROM dumping with [SpiralDrive](https://github.com/superg/spiraldrive) firmware
+- Raw CD stream dumping, PlayStation wobble capture, and Dreamcast GD-ROM dumping with [SpiralDrive](https://archive.org/details/spiral-drive-firmware) firmware
 - DVD CSS key extraction and title-key recovery
 - Xbox and Xbox 360 DVD dumping with compatible Kreon or OmniDrive firmware
 - Drive capability testing and selected firmware flashing tools

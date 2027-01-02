@@ -938,14 +938,18 @@ void disc_offset_normalize_records(std::vector<SyncRecord> &records, std::fstrea
     if(records.empty())
         return;
 
-    // program area address flow starts at the record nearest to its position and extends both ways over records that continue it
-    auto anchor = std::min_element(records.begin(), records.end(), [](const SyncRecord &r1, const SyncRecord &r2)
-        { return std::abs(sample_offset_to_write_offset(r1.sample_offset, r1.lba)) < std::abs(sample_offset_to_write_offset(r2.sample_offset, r2.lba)); });
+    // program area address flow starts at the record that holds sample 0 and extends forward over records that continue it
+    auto anchor = std::find_if(records.begin(), records.end(), [](const SyncRecord &r) { return r.sample_offset <= 0 && (int32_t)(r.sample_offset + r.count * CD_DATA_SIZE_SAMPLES) > 0; });
+    // without such a record it starts at the record nearest to its position and extends both ways
+    bool extend_back = anchor == records.end();
+    if(extend_back)
+        anchor = std::min_element(records.begin(), records.end(), [](const SyncRecord &r1, const SyncRecord &r2)
+            { return std::abs(sample_offset_to_write_offset(r1.sample_offset, r1.lba)) < std::abs(sample_offset_to_write_offset(r2.sample_offset, r2.lba)); });
     uint32_t flow_start = anchor - records.begin();
     uint32_t flow_end = flow_start + 1;
     std::vector<bool> flow(records.size(), false);
     flow[flow_start] = true;
-    for(uint32_t i = flow_start; i; --i)
+    for(uint32_t i = flow_start; extend_back && i; --i)
         if(disc_offset_records_in_flow(records[i - 1], records[flow_start]))
         {
             flow_start = i - 1;
